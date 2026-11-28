@@ -1906,7 +1906,10 @@ class Engine extends Emitter {
         const out = {
           ...base, type: 'beatmatch', style: 'blend', fx,
           label: `Beat match · ${tempoTxt}${aA.camelot && aB.camelot ? ` · ${aA.camelot}→${aB.camelot}` : ''}${kc >= 0.85 ? ' · harmonic' : ''}${vocalTxt}${dropTxt} · ${bt} beats`,
-          mixStart: ms, overlap: overlapR, inDur: overlapR * 0.5, outDur: overlapR * 0.62, outDelay: overlapR * 0.38,
+          // faders like a DJ's: the next song comes up early (its bass and top end held back by the EQ, so it
+          // sits under), the outgoing one stays at full until just after the bass swap, then goes — the
+          // floor is never empty in the middle
+          mixStart: ms, overlap: overlapR, inDur: overlapR * 0.25, outDur: overlapR * 0.44, outDelay: overlapR * 0.56,
           bStart: pick.bS, rate: bRate, aRate, preroll: bar * 2, beat: beat / aRate, vocalClash: pick.clash, stripA, dropAt: pick.dropOn ? drop : null,
           enterSection: pick.section, enterLand: !!pick.land, beats: bt, keyFit: kc,
         };
@@ -2479,14 +2482,17 @@ class Engine extends Emitter {
         this.fade(B, 1, p.inDur, { shape: 'equalpower' });
         this.fade(A, 0, p.outDur, { delay: p.outDelay, shape: 'scurve' });
         if (useFx) {
-          const swap = t0 + D * 0.5, swapLen = Math.min(0.5, (p.beat || 0.5));
-          this.hold(B.bass.gain, t0); B.bass.gain.setValueAtTime(BASS_CUT, swap); B.bass.gain.linearRampToValueAtTime(0, swap + swapLen);
-          this.hold(A.bass.gain, t0); A.bass.gain.setValueAtTime(0, swap); A.bass.gain.linearRampToValueAtTime(BASS_CUT, swap + swapLen);
+          // the bass swap, like a DJ does it: both basses trade in one instant on the downbeat (a slow ramp
+          // in dB left BOTH basses ~20 dB down halfway — a hole in the low end right in the middle of the mix)
+          const swap = t0 + D * 0.5, swapLen = Math.min(0.5, (p.beat || 0.5)), BX = 0.02;
+          this.hold(B.bass.gain, t0); B.bass.gain.setValueAtTime(BASS_CUT, swap); B.bass.gain.linearRampToValueAtTime(0, swap + BX);
+          this.hold(A.bass.gain, t0); A.bass.gain.setValueAtTime(0, swap); A.bass.gain.linearRampToValueAtTime(BASS_CUT, swap + BX);
           // three-band mixing: the incoming song's mids sit back too, and swap with the bass on the same beat
           if (B.mid && A.mid) {
-            const mc = p.keySafe ? -15 : -7;
-            this.hold(B.mid.gain, t0); B.mid.gain.setValueAtTime(mc, t0); B.mid.gain.setValueAtTime(mc, swap); B.mid.gain.linearRampToValueAtTime(0, swap + swapLen * 2);
-            this.hold(A.mid.gain, t0); A.mid.gain.setValueAtTime(0, swap); A.mid.gain.linearRampToValueAtTime(p.keySafe ? -15 : -6, swap + swapLen * 2);
+            // (the two trade on the same beat: as one song's mids come up, the other's go down — never both down)
+            const mc = p.keySafe ? -12 : -6;
+            this.hold(B.mid.gain, t0); B.mid.gain.setValueAtTime(mc, t0); B.mid.gain.setValueAtTime(mc, swap); B.mid.gain.linearRampToValueAtTime(0, swap + swapLen);
+            this.hold(A.mid.gain, t0); A.mid.gain.setValueAtTime(0, swap); A.mid.gain.linearRampToValueAtTime(p.keySafe ? -12 : -4.5, swap + swapLen);
             if (p.keySafe) {
               // the incoming song's top end (its lead / high notes) waits for the handover too
               this.hold(B.lp.frequency, t0); B.lp.frequency.setValueAtTime(2500, t0); B.lp.frequency.setValueAtTime(2500, swap); B.lp.frequency.exponentialRampToValueAtTime(LP_OFF, swap + swapLen * 2);
@@ -2536,16 +2542,17 @@ class Engine extends Emitter {
           // song; halfway the old song's voice is taken out and the new song's voice comes in — never two
           // singers at once, and the beats carry the change
           if (p.stems === 'binst' && B.vox && B.instV && B.dry) {
-            const b = p.beat || 0.5, sw = t0 + D * 0.55, len = Math.max(0.3, Math.min(1.4, b * 2));
+            // (the two voices cross over the same beat — one fading as the other rises — so there's never a
+            // moment with no singer)
+            const b = p.beat || 0.5, sw = t0 + D * 0.55, len = Math.max(0.3, Math.min(1.4, b * 2)), x0 = sw - len / 2;
             this.voxActive(B, true);
-            this.hold(B.dry.gain, t0); B.dry.gain.setValueAtTime(0, t0); B.dry.gain.setValueAtTime(0, sw); B.dry.gain.linearRampToValueAtTime(1, sw + len);
-            this.hold(B.instV.gain, t0); B.instV.gain.setValueAtTime(1, t0); B.instV.gain.setValueAtTime(1, sw); B.instV.gain.linearRampToValueAtTime(0, sw + len);
+            this.hold(B.dry.gain, t0); B.dry.gain.setValueAtTime(0, t0); B.dry.gain.setValueAtTime(0, x0); B.dry.gain.setTargetAtTime(1, x0, len / 3);
+            this.hold(B.instV.gain, t0); B.instV.gain.setValueAtTime(1, t0); B.instV.gain.setValueAtTime(1, x0); B.instV.gain.setTargetAtTime(0, x0, len / 3);
             if (B.voxGain) { this.hold(B.voxGain.gain, t0); B.voxGain.gain.setValueAtTime(0, t0); }
             if (A.vox && A.instV && A.dry) {
               this.voxActive(A, true);
-              const ta = sw - len;
-              this.hold(A.dry.gain, t0); A.dry.gain.setValueAtTime(1, ta); A.dry.gain.linearRampToValueAtTime(0, ta + len);
-              this.hold(A.instV.gain, t0); A.instV.gain.setValueAtTime(0, ta); A.instV.gain.linearRampToValueAtTime(1.05, ta + len);
+              this.hold(A.dry.gain, t0); A.dry.gain.setValueAtTime(1, x0); A.dry.gain.setTargetAtTime(0, x0 + len * 0.15, len / 3);
+              this.hold(A.instV.gain, t0); A.instV.gain.setValueAtTime(0, x0); A.instV.gain.setTargetAtTime(1, x0 + len * 0.15, len / 3);
             }
           }
           // vocals would clash: the outgoing song drops its vocals (keeps its music and beat) as the next one comes in
