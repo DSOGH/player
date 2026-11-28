@@ -13,6 +13,7 @@ import { findCue, findHandoff, titleEntry, keyCompat } from './dj.js';
 import { getLyrics, cachedLyrics } from './lyrics.js';
 import { plex } from './plex.js';
 import { brain } from './dj-brain.js';
+import { vibeFit, prepare as plexPrepare, prepareMany as plexPrepareMany, soundsLike } from './plex-vibe.js';
 import { moodOf, moodTarget, moodScore, moodFit, lyricThemeFit, lyricLink, moodName } from './mood.js';
 import { soundSim, soundAI } from './sound-ai.js';
 import { hearWithAI } from './analysis.js';
@@ -802,6 +803,7 @@ class Engine extends Emitter {
     // Cook It Up only applies to this queue: your normal DJ settings aren't touched
     if (settings.get('transition') !== 'smart') { this._cookPrevTransition = settings.get('transition'); settings.set('transition', 'smart'); }
     this.cookSalt = Math.random().toString(36).slice(2);
+    plexPrepare(all[0]); plexPrepareMany(all.slice(1, 40));
     this.cookHist = []; this.cookHistLong = []; this._cookPicked = new Set(); this._userNext = new Set(); this._cookN = 0;
     (async () => { for (const t of all.slice(1, 60)) { if (!this.cookMode) break; if (!library.bpmOf(t)) await onlineBpm(t).catch(() => 0); } })();
     if (cur && this.playing) {
@@ -1364,6 +1366,8 @@ class Engine extends Emitter {
   // the moment it's needed
   analyzeAhead(t) {
     const run = ++this._aheadRun;
+    // what Plex knows about the playing song and the songs coming up (sonic matches, artist moods)
+    if (this.cookMode) { plexPrepare(t); const up = []; for (let k = 1; k <= 30; k++) { const n = library.track(this.queue[this.index + k]); if (n) up.push(n); } plexPrepareMany(up); }
     if (this.bgMode) return;
     // the sound AI listens to the playing song and the next two (already measured ones too)
     setTimeout(() => { if (this.track !== t || this.bgMode) return; for (let k = 0; k <= 2; k++) { const id = this.queue[this.index + k]; const n = id && library.track(id); if (n) hearWithAI(n); } }, 5000);
@@ -1486,11 +1490,23 @@ class Engine extends Emitter {
     const recentArtists = new Set(recent.map((t) => t.artist)), recentAlbums = new Set(recent.map((t) => t.albumId));
     let best = -1, bestS = -Infinity, bestF = null;
     const aCur = library.analysis.get(cur.id);
+    // (songs Plex's audio AI says sound like this one are candidates wherever they are in the set)
+    const extra = new Set();
+    const like = new Set(soundsLike(cur));
+    if (like.size) for (let j = i + 40; j < this.queue.length; j++) if (like.has(this.queue[j]) && !this._cookPicked.has(this.queue[j])) extra.add(j);
     const lookup = [];
-    for (let j = i; j < Math.min(this.queue.length, i + 40); j++) {
+    const idxs = []; for (let j = i; j < Math.min(this.queue.length, i + 40); j++) idxs.push(j); idxs.push(...extra);
+    for (const j of idxs) {
       const t = library.track(this.queue[j]);
       if (!t || this._userNext?.has(t.id)) continue;
       let sc = Math.random() * 0.8;
+      // what your Plex server knows about how they feel: its audio AI's "sounds like" list, similar
+      // artists, shared styles (Phonk, Trap…), and moods (dark / brooding never straight into party)
+      const vf = vibeFit(cur, t);
+      sc += vf.score;
+      // and the vibe in general: a big change in mood between two songs in a row is a jump
+      const mc0 = moodOf(cur), mc1 = moodOf(t);
+      if (mc0 && mc1 && !mt) { let dist = 0; for (const k in mc1) dist += Math.abs(mc1[k] - (mc0[k] ?? 0.5)); sc -= Math.max(0, dist - 0.9) * 2.5; }
       // tempo the DJ can match without anyone noticing
       const bB = tempo(t);
       if (bA && bB) {

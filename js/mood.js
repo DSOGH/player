@@ -8,6 +8,7 @@
 // (DJs love swapping songs on a word both of them sing).
 import { library } from './library.js';
 import { cachedLyrics } from './lyrics.js';
+import { artistCamp } from './plex-vibe.js';
 
 export const MOODS = [
   { id: 'party', name: 'Party', emoji: '🎉', energy: 78 },
@@ -26,6 +27,7 @@ const LEX = {
   happy: 'happy smile sun sunshine good feel feeling alive free shine bright summer joy fun laugh beautiful wonderful golden sweet best',
   love: 'love baby babe kiss touch hold heart body slow close mine yours forever lover darling desire need want honey tonight',
   sad: 'cry crying tears alone lonely gone lost hurt pain broken goodbye miss missing sorry rain cold empty heartbreak die dying remember never',
+  dark: 'dead death die demon demons devil hell grave pills xanax lean smoke suicide blood bleed darkness dark ghost ghosts evil sin numb coffin casket funeral reaper satan skull knife murder paranoid nightmare depression depressed',
 };
 const LEXSET = Object.fromEntries(Object.entries(LEX).map(([k, v]) => [k, new Set(v.split(' '))]));
 const STOP = new Set('the a an and or but to of in on at for with from by is are was were be been am i im you your yours me my we our us they them their he she him her it its this that these those so just like oh yeah ooh ah uh hey na la do dont did does not no yes all can cant will wont would could should get got go going gonna wanna let lets know now up down out over again what when where who why how there here then than too very one two way make made say said see come came take back cause cuz ya yo em'.split(' '));
@@ -38,7 +40,7 @@ export function lyricInfo(t) {
   if (!L?.lines?.length) return null;
   const hit = lyricCache.get(t.id);
   if (hit && hit.L === L) return hit.v;
-  const counts = new Map(), mood = { party: 0, hype: 0, happy: 0, love: 0, sad: 0 };
+  const counts = new Map(), mood = { party: 0, hype: 0, happy: 0, love: 0, sad: 0, dark: 0 };
   let n = 0;
   for (const l of L.lines) for (const w of words(l.text)) {
     n++;
@@ -82,7 +84,7 @@ const profCache = new Map();
 export function moodOf(t) {
   if (!t) return null;
   const a = library.analysis.get(t.id), ai = a?.ai, lyr = lyricInfo(t);
-  const key = `${a?.at || 0}|${ai ? 1 : 0}|${lyr ? 1 : 0}`;
+  const key = `${a?.at || 0}|${ai ? 1 : 0}|${lyr ? 1 : 0}|${artistCamp(t) ?? ''}`;
   const hit = profCache.get(t.id);
   if (hit && hit.key === key) return hit.v;
   let E = null;
@@ -102,7 +104,11 @@ export function moodOf(t) {
     love: 0.25 * (1 - Math.abs(e - 0.45) * 2) + 0.15 * (1 - fast) + 0.3 * (g.love || 0) + 0.4 * (L.love || 0),
     sad: 0.35 * minor + 0.3 * (1 - e) + 0.15 * (g.sad || 0) + 0.4 * (L.sad || 0),
     focus: 0.35 * (1 - e) + 0.4 * (g.focus || 0) + 0.15 * (lyr ? 0 : 0.6),
+    // dark / brooding (phonk, horrorcore, emo rap, dark trap…): minor, slower, dark words, a dark artist
+    dark: 0.3 * minor + 0.15 * (1 - fast) + 0.45 * (L.dark || 0),
   };
+  const camp = artistCamp(t); // Plex's artist moods: -1 dark … +1 bright
+  if (camp != null) { m.dark = m.dark * 0.5 + Math.max(0, -camp) * 0.6; m.party = m.party * 0.8 + Math.max(0, camp) * 0.25; m.happy = m.happy * 0.8 + Math.max(0, camp) * 0.2; }
   // the sound AI heard it: its judgement counts most
   if (ai) {
     const mix = (k, v, w = 0.6) => { if (v != null) m[k] = m[k] * (1 - w) + v * w; };
@@ -112,6 +118,7 @@ export function moodOf(t) {
     mix('chill', ai.relax);
     mix('sad', ai.happy != null && ai.relax != null ? (1 - ai.happy) * 0.6 + ai.relax * 0.3 : null, 0.4);
     mix('focus', ai.voice != null ? (1 - ai.voice) * 0.7 + (ai.relax ?? 0.5) * 0.3 : null);
+    mix('dark', ai.happy != null ? (1 - ai.happy) * 0.5 + (ai.aggr ?? 0) * 0.2 : null, 0.35);
   }
   for (const k in m) m[k] = clamp01(m[k]);
   profCache.set(t.id, { key, v: m });

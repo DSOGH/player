@@ -10,6 +10,7 @@ import { art } from './components.js';
 import { brain } from '../dj-brain.js';
 import { soundSim } from '../sound-ai.js';
 import { moodOf, moodName, moodTarget, lyricThemeFit } from '../mood.js';
+import { vibeFit } from '../plex-vibe.js';
 
 const pct = (r) => `${r >= 1 ? '+' : '−'}${Math.abs((r - 1) * 100).toFixed(1)}%`;
 const STYLE_ICON = { cook: 'sparkle', acapella: 'lyrics', blend: 'bpm', echo: 'smart', under: 'crossfade', filter: 'eq', crossfade: 'crossfade', gapless: 'gapless' };
@@ -124,6 +125,8 @@ export function explain(p, A, B) {
     const mt = moodTarget(engine.cookMoods, engine._cookN || 0, engine.cookJourney || 10);
     out.push(engine.cookMoods.length === 2 ? `Mood journey ${engine.cookMoods.map(moodName).join(' → ')}: ${Math.round((mt?.progress || 0) * 100)}% of the way · ${ma} → ${mb}` : `Mood: staying ${moodName(engine.cookMoods[0]).toLowerCase()} · ${ma} → ${mb}`);
   } else if (ma && mb) out.push(`Vibe: ${ma} → ${mb}`);
+  const vf = vibeFit(A, B);
+  if (vf.why) out.push(`Plex: ${vf.why}`);
   const lt = lyricThemeFit(A, B);
   if (lt != null && lt >= 0.3) out.push(`Their lyrics are about the same things (${Math.round(lt * 100)}% overlap)`);
   const sm = brain.summary();

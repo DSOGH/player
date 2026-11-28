@@ -425,7 +425,7 @@ class Plex extends Emitter {
           const st = old?.plexStreamInfo ? old : null;
           const rec = {
             id, v: 2, src: 'plex',
-            plex: { key: String(it.ratingKey), part: part.key, server: server.id, album: String(it.parentRatingKey || '') },
+            plex: { key: String(it.ratingKey), part: part.key, server: server.id, album: String(it.parentRatingKey || ''), artist: String(it.grandparentRatingKey || '') },
             url: `plex://${server.id}${part.key}`,
             size: part.size || 0,
             mtime: (it.updatedAt || 0) * 1000,
