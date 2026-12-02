@@ -61,9 +61,24 @@ export function explain(p, A, B) {
       else if (Math.abs((p.rate || 1) - 1) > 0.002) out.push(`Next song plays at ${pct(p.rate)} to lock to ${Math.round(a.bpm)} BPM, then glides back to normal`);
       else out.push(`Both songs already at ${Math.round(a.bpm)} BPM`);
       if (keyTxt) out.push(keyTxt);
-      out.push('Next song comes in with its bass cut — basses swap at the halfway point');
-      out.push('High-pass sweep pulls this song’s low end out as it leaves');
-      out.push(`Next song drops on its first downbeat (${fmtTime(p.bStart)}); beat lock keeps the kicks within a few ms`);
+      out.push(`Next song comes in from ${fmtTime(p.bStart)} on a bar line${p.enterLand ? `, timed so its drop (${fmtTime(p.land)}) hits as this song leaves` : p.enterSection ? `, timed so its chorus (${fmtTime(p.land)}) hits as this song leaves` : ''}`);
+      out.push('3-band EQ blend: the next song rises with its bass cut, the basses swap in one clean move on the bar, then this song’s mids and highs bow out');
+      if (p.vocalSwap) out.push('Both songs sing here, so this song’s voice is pulled down the moment the next one starts singing');
+      if (p.keySafe === false) out.push('The keys clash, so the next song’s mids stay down until the swap');
+      out.push('Beat lock keeps the kicks within a few milliseconds the whole way');
+      break;
+    }
+    case 'trick': {
+      out.push({
+        riser: 'A noise riser climbs over two bars while this song thins out (high-pass, bass pulled), then the next song drops on the 1',
+        chop: 'This song’s beat is chopped tighter and tighter — ¼, ⅛, 1/16 notes — straight into the next song on the 1',
+        brake: 'Vinyl brake: this record slows to a stop (pitch dropping with it), then the next song hits',
+        washout: 'A resonant filter sweep washes this song away into an echo; the next song opens up out of it',
+      }[p.kind] || 'A DJ trick');
+      if (p.enterLand) out.push(`Next song lands right on its drop (${fmtTime(p.land)})`);
+      else if (p.enterSection) out.push(`Next song lands on its chorus (${fmtTime(p.land)})`);
+      if (Math.abs((p.rate || 1) - 1) > 0.002) out.push(`Next song is tempo-matched (${pct(p.rate)}) so the beat carries straight through, then eases back to its own speed`);
+      out.push('Wild only does a trick after at least two clean blends — never two in a row');
       break;
     }
     case 'acapella': {
