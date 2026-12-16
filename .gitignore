@@ -1,0 +1,5 @@
+ios/build/
+ios/Player.xcodeproj/
+ios/Player/Info.plist
+ios/Payload/
+ios/*.ipa

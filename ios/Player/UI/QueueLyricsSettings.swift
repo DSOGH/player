@@ -88,6 +88,7 @@ enum LRC {
 
 struct LyricsView: View {
     @EnvironmentObject var player: PlayerController
+    @EnvironmentObject var clock: PlaybackClock
     @Environment(\.dismiss) private var dismiss
     @State private var lines: [LyricLine] = []
     @State private var loading = true
@@ -96,7 +97,7 @@ struct LyricsView: View {
     private var synced: Bool { lines.contains { $0.time != nil } }
     private var currentLine: Int? {
         guard synced else { return nil }
-        return lines.lastIndex { ($0.time ?? .infinity) <= player.position + 0.25 }
+        return lines.lastIndex { ($0.time ?? .infinity) <= clock.position + 0.25 }
     }
 
     var body: some View {

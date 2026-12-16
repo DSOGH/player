@@ -9,6 +9,7 @@ struct PlayerApp: App {
             RootView()
                 .environmentObject(app)
                 .environmentObject(app.player)
+                .environmentObject(app.player.clock)
                 .environmentObject(app.library)
                 .environmentObject(Settings.shared)
                 .preferredColorScheme(.dark)

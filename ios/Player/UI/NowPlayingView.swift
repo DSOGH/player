@@ -201,11 +201,12 @@ struct NowPlayingView: View {
 /// Seek bar with the mix marked on it
 struct Scrubber: View {
     @EnvironmentObject var player: PlayerController
+    @EnvironmentObject var clock: PlaybackClock
     @State private var dragging: Double?
 
     var body: some View {
         let dur = max(1, player.duration)
-        let pos = dragging ?? player.position
+        let pos = dragging ?? clock.position
         VStack(spacing: 6) {
             GeometryReader { g in
                 let w = g.size.width
@@ -251,6 +252,7 @@ struct Scrubber: View {
 /// "Next: Blend · 32 beats · 124 BPM in 0:12" — tap to open the DJ Booth, hold for the transition mode
 struct MixChip: View {
     @EnvironmentObject var player: PlayerController
+    @EnvironmentObject var clock: PlaybackClock
     @EnvironmentObject var settings: Settings
     let open: () -> Void
 
@@ -296,7 +298,7 @@ struct MixChip: View {
     private func nextText(_ p: MixPlan, _ next: Track) -> String {
         var s = "Next: \(p.title)"
         if p.style == .blend, let bpm = p.bpmA { s += " · \(Int(bpm.rounded())) BPM" }
-        if let c = player.mixCountdown, c < 600 { s += " in \(formatTime(c))" }
+        if let p2 = player.plan, player.mixing == nil, case let c = max(0, p2.mixStart - clock.position), c < 600 { s += " in \(formatTime(c))" }
         return s
     }
 }

@@ -191,11 +191,7 @@ struct MiniPlayer: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                GeometryReader { g in
-                    Capsule().fill(Theme.accent)
-                        .frame(width: g.size.width * CGFloat(player.duration > 0 ? min(1, player.position / player.duration) : 0), height: 2)
-                }
-                .frame(height: 2)
+                MiniProgress(duration: player.duration)
             }
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(.white.opacity(0.08)))
@@ -213,6 +209,18 @@ struct MiniPlayer: View {
                     }
             )
         }
+    }
+}
+
+struct MiniProgress: View {
+    let duration: Double
+    @EnvironmentObject var clock: PlaybackClock
+    var body: some View {
+        GeometryReader { g in
+            Capsule().fill(Theme.accent)
+                .frame(width: g.size.width * CGFloat(duration > 0 ? min(1, clock.position / duration) : 0), height: 2)
+        }
+        .frame(height: 2)
     }
 }
 

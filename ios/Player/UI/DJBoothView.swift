@@ -3,6 +3,7 @@ import SwiftUI
 /// What the DJ will do next and when: both decks, the move, the countdown and the plan step by step.
 struct DJBoothView: View {
     @EnvironmentObject var player: PlayerController
+    @EnvironmentObject var clock: PlaybackClock
     @EnvironmentObject var settings: Settings
     @Environment(\.dismiss) private var dismiss
 
@@ -35,7 +36,7 @@ struct DJBoothView: View {
                     if let a = player.analysisNow, !a.energy.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("NOW · ENERGY").font(.caption2.weight(.bold)).foregroundStyle(Theme.text2)
-                            EnergyView(analysis: a, duration: player.duration, position: player.position,
+                            EnergyView(analysis: a, duration: player.duration, position: clock.position,
                                        region: player.plan.map { ($0.mixStart, $0.mixEnd + $0.tail) }, tint: Theme.accent)
                                 .frame(height: 70)
                         }
@@ -84,7 +85,7 @@ struct DJBoothView: View {
                 HStack {
                     Label("NEXT MIX", systemImage: p.icon).font(.caption.weight(.bold)).foregroundStyle(Theme.accent)
                     Spacer()
-                    if let c = player.mixCountdown {
+                    if player.mixing == nil, case let c = max(0, p.mixStart - clock.position) {
                         Text("in \(formatTime(c))").font(.callout.monospacedDigit().weight(.semibold))
                     }
                 }

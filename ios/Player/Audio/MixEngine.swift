@@ -179,8 +179,8 @@ final class MixEngine {
 
     init() {
         let session = AVAudioSession.sharedInstance()
+        // (activated only when playback starts, so opening the app doesn't stop other apps' audio)
         try? session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
-        try? session.setActive(true)
         var sr = session.sampleRate
         if sr < 8000 { sr = 44100 }
         format = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 2)!

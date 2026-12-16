@@ -10,7 +10,12 @@ final class PlayerController: ObservableObject {
     @Published private(set) var playingFrom = ""
     @Published private(set) var isPlaying = false
     @Published private(set) var isLoading = false
-    @Published private(set) var position: Double = 0
+    /// the playback position lives in its own object, so only the views that show it redraw 10× a second
+    let clock = PlaybackClock()
+    private(set) var position: Double {
+        get { clock.position }
+        set { clock.position = newValue }
+    }
     @Published private(set) var duration: Double = 0
     @Published private(set) var plans: [MixPlan] = []
     @Published private(set) var planIndex = 0
@@ -734,8 +739,13 @@ final class PlayerController: ObservableObject {
         guard deck.isLoaded else { return }
         deck.schedule(from: pos)
         if wasPlaying {
-            try? engine.start()
-            deck.play()
+            do {
+                try engine.start()
+                deck.play()
+            } catch {
+                isPlaying = false
+                updateNowPlaying()
+            }
         }
         makePlans()
     }
@@ -800,6 +810,10 @@ final class PlayerController: ObservableObject {
         duration = s.queue[s.index].duration
         playingFrom = s.from
     }
+}
+
+final class PlaybackClock: ObservableObject {
+    @Published var position: Double = 0
 }
 
 /// Puts songs in an order a DJ would play them: small tempo steps, compatible keys, rising energy.

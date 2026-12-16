@@ -259,14 +259,51 @@ enum Analyzer {
             meanC /= Float(max(1, nC))
             a.confidence = meanC > 0 ? Double(best.s / meanC) : 0
 
+            // the grid above can lock onto the off-beats (hi-hats); the kick decides where the beat is
+            var ol = [Float](repeating: 0, count: frames)
+            do {
+                let w = max(1, Int(fps * 0.15))
+                var ps = [Double](repeating: 0, count: frames + 1)
+                for i in 0..<frames { ps[i + 1] = ps[i] + Double(low[i]) }
+                for i in 0..<frames {
+                    let lo = max(0, i - w), hi = min(frames, i + w + 1)
+                    ol[i] = max(0, Float(Double(low[i]) - (ps[hi] - ps[lo]) / Double(hi - lo)))
+                }
+            }
+            func combLow(_ ph: Double) -> Float {
+                var s: Float = 0
+                var t = ph
+                var k = 0
+                while t < Double(frames - 1) {
+                    s += interp(ol, t)
+                    t += period
+                    k += 1
+                }
+                return k > 0 ? s / Float(k) : 0
+            }
+            var phase = best.ph
+            var phaseScore: Float = -1
+            for base in [best.ph, (best.ph + period / 2).truncatingRemainder(dividingBy: period)] {
+                for dph in stride(from: -3.0, through: 3.0, by: 0.25) {
+                    var ph = base + dph
+                    if ph < 0 { ph += period }
+                    let cs = combLow(ph)
+                    if cs > phaseScore {
+                        phaseScore = cs
+                        phase = ph
+                    }
+                }
+            }
+
             let beat = 60 / best.bpm
-            let firstBeat = best.ph / fps + centre
+            // (+30 ms: measured offset between the onset peak and the start of the kick)
+            let firstBeat = phase / fps + centre + 0.03
             // bar lines: the beat of the four with the strongest low end
             var bestJ = 0
             var bestLow: Float = -1
             for j in 0..<4 {
                 var s: Float = 0
-                var t = best.ph + Double(j) * period
+                var t = phase + Double(j) * period
                 while t < Double(frames - 1) {
                     s += interp(low, t)
                     t += period * 4
