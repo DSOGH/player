@@ -10,16 +10,18 @@ struct ArtworkView: View {
     @State private var image: UIImage?
 
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [Theme.card2, Theme.card], startPoint: .topLeading, endPoint: .bottomTrailing)
-            if let image {
-                Image(uiImage: image).resizable().scaledToFill()
-            } else {
-                Image(systemName: "music.note").font(.system(size: 28, weight: .semibold)).foregroundStyle(Theme.text3)
+        // a square that takes its size from its frame; the picture fills it without ever making it bigger
+        Rectangle()
+            .fill(LinearGradient(colors: [Theme.card2, Theme.card], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "music.note").font(.system(size: 28, weight: .semibold)).foregroundStyle(Theme.text3)
+                }
             }
-        }
-        .aspectRatio(1, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
         .task(id: thumb) { await load() }
     }
 

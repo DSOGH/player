@@ -34,9 +34,14 @@ final class AppModel: ObservableObject {
     private init() {
         if let d = try? Data(contentsOf: accountURL), let a = try? JSONDecoder().decode(PlexAccount.self, from: d) {
             account = a
+        } else if let s = Keychain.get("plexAccount"), let a = try? JSONDecoder().decode(PlexAccount.self, from: Data(s.utf8)) {
+            // the app was reinstalled (sideloaded update): the Keychain kept the sign-in
+            account = a
         }
         player = PlayerController()
+        library.serverId = account?.server?.id ?? ""
         library.load()
+        library.loadUser(UserDefaults.standard.string(forKey: "activeProfile") ?? "default")
         if account?.server != nil {
             Task { await connect(sync: true) }
         } else if account != nil {
@@ -47,10 +52,13 @@ final class AppModel: ObservableObject {
     private func save() {
         guard let a = account else {
             try? FileManager.default.removeItem(at: accountURL)
+            Keychain.set("plexAccount", nil)
             return
         }
         if let d = try? JSONEncoder().encode(a) {
             try? d.write(to: accountURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            // also in the Keychain, which survives the app being deleted and installed again
+            Keychain.set("plexAccount", String(data: d, encoding: .utf8))
         }
     }
 
@@ -85,6 +93,7 @@ final class AppModel: ObservableObject {
     func choose(_ server: PlexServer) async {
         guard var a = account else { return }
         if a.server?.id != server.id { library.clear() }
+        library.serverId = server.id
         a.server = server
         a.base = nil
         account = a
@@ -112,12 +121,16 @@ final class AppModel: ObservableObject {
         account = a
         save()
         status = nil
-        if ok, sync, let ep = endpoint { await library.sync(ep) }
+        if ok, sync, let ep = endpoint {
+            await library.sync(ep)
+            library.seedLikesFromPlex()
+        }
     }
 
     func refresh() async {
         if let ep = endpoint, await PlexAPI.ping(ep.base, token: ep.token) {
             await library.sync(ep)
+            library.seedLikesFromPlex()
         } else {
             await connect(sync: true)
         }

@@ -11,8 +11,8 @@ struct Knobs: Equatable {
     var lp: Float = 20000         // low-pass Hz (20000 = off)
     var echoWet: Float = 0        // 0…100
     var echoFeedback: Float = 0   // 0…100
-    var rate: Float = 1           // tempo (pitch kept)
-    var pitch: Float = 0          // cents
+    var rate: Float = 1           // tempo (beat-matching)
+    var spin: Float = 1           // turntable speed: slows tempo and pitch together (vinyl brake)
 
     static let neutral = Knobs()
     static let kill: Float = -40
@@ -22,10 +22,12 @@ enum HostClock {
     static var now: Double { AVAudioTime.seconds(forHostTime: mach_absolute_time()) }
 }
 
-/// One deck: player → input gain (+ sample-rate conversion) → tempo → 3-band EQ + filters → echo → fader
+/// One deck: player → input gain (+ sample-rate conversion) → speed (clean resampling) → key lock
+/// (only when it's switched on) → 3-band EQ + filters → echo → fader
 final class Deck {
     let player = AVAudioPlayerNode()
     let input = AVAudioMixerNode()
+    let varispeed = AVAudioUnitVarispeed()
     let timePitch = AVAudioUnitTimePitch()
     let eq = AVAudioUnitEQ(numberOfBands: 5)
     let delay = AVAudioUnitDelay()
@@ -46,10 +48,11 @@ final class Deck {
     init(name: String, engine: AVAudioEngine, format: AVAudioFormat) {
         self.name = name
         maxLP = Float(min(20000, format.sampleRate / 2 - 500))
-        for n in [player, input, timePitch, eq, delay, fader] as [AVAudioNode] { engine.attach(n) }
+        for n in [player, input, varispeed, timePitch, eq, delay, fader] as [AVAudioNode] { engine.attach(n) }
         engine.connect(player, to: input, format: format)
         playerFormat = format
-        engine.connect(input, to: timePitch, format: format)
+        engine.connect(input, to: varispeed, format: format)
+        engine.connect(varispeed, to: timePitch, format: format)
         engine.connect(timePitch, to: eq, format: format)
         engine.connect(eq, to: delay, format: format)
         engine.connect(delay, to: fader, format: format)
@@ -65,9 +68,24 @@ final class Deck {
         delay.feedback = 0
         delay.lowPassCutoff = 9000
         delay.wetDryMix = 0
-        timePitch.overlap = 12
+        // the time-stretcher smears the sound, so it's only in the chain when key lock is on
+        timePitch.overlap = 32
+        timePitch.bypass = true
         apply(.neutral)
     }
+
+    /// keep the key when the tempo changes (time-stretching) instead of turntable-style speed
+    var keyLock = false {
+        didSet {
+            guard keyLock != oldValue else { return }
+            timePitch.rate = 1
+            varispeed.rate = 1
+            timePitch.bypass = !keyLock
+            last = nil
+        }
+    }
+
+    private var last: Knobs?
 
     var duration: Double {
         guard let f = file else { return track?.duration ?? 0 }
@@ -150,19 +168,28 @@ final class Deck {
 
     var isPlaying: Bool { player.isPlaying && pausedAt == nil }
 
+    /// only what changed is touched: re-setting a filter every 10 ms makes it recalculate (and click)
     func apply(_ k: Knobs) {
-        input.outputVolume = k.input
-        fader.outputVolume = k.fader
+        let o = last
+        if o?.input != k.input { input.outputVolume = k.input }
+        if o?.fader != k.fader { fader.outputVolume = k.fader }
         let b = eq.bands
-        b[0].gain = k.low
-        b[1].gain = k.mid
-        b[2].gain = k.high
-        b[3].frequency = clamp(k.hp, 10, 16000)
-        b[4].frequency = clamp(k.lp, 40, maxLP)
-        delay.wetDryMix = k.echoWet
-        delay.feedback = k.echoFeedback
-        if timePitch.rate != k.rate { timePitch.rate = clamp(k.rate, 1 / 32, 32) }
-        if timePitch.pitch != k.pitch { timePitch.pitch = k.pitch }
+        if o?.low != k.low { b[0].gain = k.low }
+        if o?.mid != k.mid { b[1].gain = k.mid }
+        if o?.high != k.high { b[2].gain = k.high }
+        if o?.hp != k.hp { b[3].frequency = clamp(k.hp, 10, 16000) }
+        if o?.lp != k.lp { b[4].frequency = clamp(k.lp, 40, maxLP) }
+        if o?.echoWet != k.echoWet { delay.wetDryMix = k.echoWet }
+        if o?.echoFeedback != k.echoFeedback { delay.feedback = k.echoFeedback }
+        if o?.rate != k.rate || o?.spin != k.spin {
+            if keyLock {
+                timePitch.rate = clamp(k.rate, 1 / 32, 32)
+                varispeed.rate = clamp(k.spin, 0.25, 4)
+            } else {
+                varispeed.rate = clamp(k.rate * k.spin, 0.25, 4)
+            }
+        }
+        last = k
     }
 
     func setLevel(_ db: Float) { eq.globalGain = clamp(db, -24, 12) }
@@ -181,9 +208,10 @@ final class MixEngine {
         let session = AVAudioSession.sharedInstance()
         // (activated only when playback starts, so opening the app doesn't stop other apps' audio)
         try? session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
-        var sr = session.sampleRate
-        if sr < 8000 { sr = 44100 }
-        format = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 2)!
+        // nearly all music is 44.1 kHz: mixing at that rate means the songs are never resampled
+        // (only the final output is, once, if the hardware runs at 48 kHz)
+        try? session.setPreferredSampleRate(44100)
+        format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
         let desc = AudioComponentDescription(componentType: kAudioUnitType_Effect,
                                              componentSubType: kAudioUnitSubType_PeakLimiter,
                                              componentManufacturer: kAudioUnitManufacturer_Apple,
@@ -208,6 +236,11 @@ final class MixEngine {
             band.bypass = false
         }
         masterEQ.bypass = true
+        // a gentler limiter with 1.5 dB of headroom: two songs playing at once add up, and the peaks
+        // are caught without pumping or crackling
+        AudioUnitSetParameter(limiter.audioUnit, AudioUnitParameterID(kLimiterParam_AttackTime), AudioUnitScope(kAudioUnitScope_Global), 0, 0.006, 0)
+        AudioUnitSetParameter(limiter.audioUnit, AudioUnitParameterID(kLimiterParam_DecayTime), AudioUnitScope(kAudioUnitScope_Global), 0, 0.06, 0)
+        AudioUnitSetParameter(limiter.audioUnit, AudioUnitParameterID(kLimiterParam_PreGain), AudioUnitScope(kAudioUnitScope_Global), 0, -1.5, 0)
         engine.prepare()
     }
 
@@ -221,6 +254,12 @@ final class MixEngine {
     func setEQ(on: Bool, gains: [Float]) {
         masterEQ.bypass = !on
         for (i, band) in masterEQ.bands.enumerated() where i < gains.count { band.gain = gains[i] }
+        // boosting bands would push into the limiter: take the biggest boost off the whole thing
+        masterEQ.globalGain = on ? -max(0, (gains.max() ?? 0) * 0.6) : 0
+    }
+
+    var keyLock: Bool = false {
+        didSet { for d in decks where !d.isPlaying { d.keyLock = keyLock } }
     }
 
     /// ducking for the DJ voice

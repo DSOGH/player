@@ -1,4 +1,5 @@
 import AVFoundation
+import QuartzCore
 import MediaPlayer
 import SwiftUI
 
@@ -41,6 +42,12 @@ final class PlayerController: ObservableObject {
         return nil
     }
     var nextTrack: Track? { nextIndex.map { queue[$0] } }
+    /// a mix that's been started ("Mix now") but is still waiting for its bar line: seconds to go
+    var mixStartsIn: Double? {
+        guard let m = activeMix else { return nil }
+        let e = m.elapsed
+        return e < 0 ? -e : nil
+    }
     /// seconds until the next transition starts
     var mixCountdown: Double? {
         guard let p = plan, mixing == nil else { return nil }
@@ -50,7 +57,7 @@ final class PlayerController: ObservableObject {
     let engine = MixEngine()
     private let settings = Settings.shared
     private let automator = Automator()
-    private let voice = DJVoice()
+    let voice = DJVoice()
     private let duckGlide = Glide()
     private let volGlide = Glide()
     private var active = 0
@@ -70,6 +77,7 @@ final class PlayerController: ObservableObject {
     private var previousTrack: Track?
     private var interrupted = false
     private var artwork: (id: String, image: UIImage)?
+    private var npTold: (pos: Double, dur: Double, at: Double)?
     private let queueURL = FileManager.appSupport.appendingPathComponent("queue.json")
 
     private var library: LibraryStore { AppModel.shared.library }
@@ -215,6 +223,7 @@ final class PlayerController: ObservableObject {
         scrobbled = false
         playedSeconds = 0
         updateNowPlaying()
+        if autoplay, mixCount == 0 { voice.prepareIntro(t, mode: settings.voice) }
         Task {
             do {
                 let url = try await TrackCache.shared.fetch(t, ep: ep)
@@ -224,6 +233,7 @@ final class PlayerController: ObservableObject {
                 let d = deck
                 try d.load(url: url, track: t, engine: engine.engine)
                 d.analysis = an
+                d.keyLock = settings.keyLock
                 d.apply(.neutral)
                 level(d)
                 analysisNow = an
@@ -284,6 +294,7 @@ final class PlayerController: ObservableObject {
                 let o = other
                 try o.load(url: url, track: next, engine: engine.engine)
                 o.analysis = an
+                o.keyLock = settings.keyLock
                 o.apply(.neutral)
                 level(o)
                 analysisNext = an
@@ -312,6 +323,8 @@ final class PlayerController: ObservableObject {
         plans = MixPlanner.plans(a: cur, aAn: deck.analysis, durA: deck.duration, b: next, bAn: other.analysis,
                                  durB: other.duration, floor: deck.position + 2.5, o: o)
         planIndex = 0
+        // the DJ writes and records what to say over the next song while this one plays
+        voice.prepare(from: cur, to: next, plan: plan, analysis: other.analysis, mode: settings.voice)
     }
 
     func replan() { if activeMix == nil { makePlans() } }
@@ -347,6 +360,13 @@ final class PlayerController: ObservableObject {
                     makePlans()     // we're past it (after a seek): find another way
                 }
             }
+        }
+
+        // the lock screen counts on by itself from what it was last told: correct it when it's off
+        // (tempo changes during a mix, seeks, a song that started late)
+        if isPlaying, let told = npTold {
+            let expected = told.pos + (CACurrentMediaTime() - told.at)
+            if abs(expected - position) > 1.0 || abs(duration - told.dur) > 0.5 { updateNowPlaying() }
         }
 
         if let s = sleepAt, Date() >= s {
@@ -398,6 +418,8 @@ final class PlayerController: ObservableObject {
         if let i = engine.decks.firstIndex(where: { $0 === m.b }) { active = i }
         if let ni = nextIndex { index = ni }
         duration = deck.duration
+        // the new song's own position (not where the old one was), or the lock screen shows it near its end
+        position = m.b.isPlaying ? m.b.position : m.plan.bStart
         analysisNow = deck.analysis
         analysisNext = nil
         plans = []
@@ -477,6 +499,7 @@ final class PlayerController: ObservableObject {
             active = 1 - active
             index = ni
             duration = deck.duration
+            position = deck.position
             analysisNow = deck.analysis
             analysisNext = nil
             preparedFor = nil
@@ -571,9 +594,17 @@ final class PlayerController: ObservableObject {
         startCurrent(at: 0, autoplay: true)
     }
 
-    /// DJ Booth: do the transition now
+    /// "Mix now": let this song play a few more seconds, then mix on a bar line
     func mixNow() {
         guard activeMix == nil, isPlaying else { return }
+        if let ni = nextIndex, ni != index, preparedFor == queue[ni].id, other.isLoaded,
+           settings.transition != .gapless, let cur = current {
+            let p = MixPlanner.soon(a: cur, aAn: deck.analysis, pos: deck.position, durA: deck.duration,
+                                    b: queue[ni], bAn: other.analysis, skipSilence: settings.skipSilence,
+                                    beatMatch: settings.beatMatch, maxStretch: settings.maxTempoChange / 100)
+            beginMix(p)
+            if activeMix != nil { return }
+        }
         next()
     }
 
@@ -651,6 +682,7 @@ final class PlayerController: ObservableObject {
 
     private func applySound() {
         engine.setEQ(on: settings.eqOn, gains: settings.eqGains)
+        engine.keyLock = settings.keyLock
         for d in engine.decks { level(d) }
     }
 
@@ -758,6 +790,7 @@ final class PlayerController: ObservableObject {
         let center = MPNowPlayingInfoCenter.default()
         guard let t = current else {
             center.nowPlayingInfo = nil
+            npTold = nil
             return
         }
         var info: [String: Any] = [
@@ -772,6 +805,7 @@ final class PlayerController: ObservableObject {
         if let a = artwork, a.id == t.id { info[MPMediaItemPropertyArtwork] = Self.artwork(a.image) }
         center.nowPlayingInfo = info
         center.playbackState = isPlaying ? .playing : .paused
+        npTold = isPlaying ? (position, duration, CACurrentMediaTime()) : nil
         if artwork?.id != t.id, let thumb = t.thumb, let ep {
             let id = t.id
             Task {

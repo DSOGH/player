@@ -17,9 +17,7 @@ struct NowPlayingView: View {
 
     var body: some View {
         GeometryReader { geo in
-            ZStack {
-                background
-                VStack(spacing: 0) {
+            VStack(spacing: 0) {
                     Capsule().fill(.white.opacity(0.35)).frame(width: 40, height: 5).padding(.top, 8)
                     topBar
                     Spacer(minLength: 10)
@@ -35,9 +33,11 @@ struct NowPlayingView: View {
                     Spacer(minLength: 12)
                     bottomBar
                         .padding(.bottom, 8)
-                }
-                .padding(.horizontal, 24)
             }
+            .padding(.horizontal, 24)
+            // the content is exactly the screen's size: nothing (like the blurred artwork) can widen it
+            .frame(width: geo.size.width, height: geo.size.height)
+            .background { background }
             .offset(y: dragY)
             .gesture(
                 DragGesture()
@@ -62,16 +62,18 @@ struct NowPlayingView: View {
     }
 
     private var background: some View {
-        ZStack {
-            Theme.bg
-            if let bgImage {
-                Image(uiImage: bgImage).resizable().scaledToFill()
-                    .blur(radius: 70).scaleEffect(1.4)
-                    .opacity(0.75)
+        // overlays never change the size of what they sit on, so the oversized blur can't push the layout
+        Theme.bg
+            .overlay {
+                if let bgImage {
+                    Image(uiImage: bgImage).resizable().scaledToFill()
+                        .blur(radius: 70).scaleEffect(1.4)
+                        .opacity(0.75)
+                }
             }
-            LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
-        }
-        .ignoresSafeArea()
+            .overlay(LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.65)], startPoint: .top, endPoint: .bottom))
+            .clipped()
+            .ignoresSafeArea()
     }
 
     private var topBar: some View {
@@ -151,7 +153,7 @@ struct NowPlayingView: View {
     private var titleRow: some View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(player.current?.title ?? "Not playing").font(.title2.bold()).lineLimit(1)
+                Text(player.current?.title ?? "Not playing").font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.8)
                 Text(player.current?.artist ?? "").font(.title3).foregroundStyle(Theme.text2).lineLimit(1)
             }
             Spacer()
@@ -275,7 +277,11 @@ struct MixChip: View {
                 HStack(spacing: 6) {
                     if let m = player.mixing {
                         Image(systemName: m.icon)
-                        Text("Mixing · \(m.title)").lineLimit(1)
+                        if let wait = player.mixStartsIn, clock.position >= 0 {
+                            Text("\(m.title) in \(Int(wait.rounded(.up)))s").lineLimit(1)
+                        } else {
+                            Text("Mixing · \(m.title)").lineLimit(1)
+                        }
                     } else if let p = player.plan, let next = player.nextTrack {
                         Image(systemName: p.icon)
                         Text(nextText(p, next)).lineLimit(1)

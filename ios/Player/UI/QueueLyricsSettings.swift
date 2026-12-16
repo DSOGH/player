@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 struct QueueView: View {
@@ -188,19 +189,18 @@ struct SettingsView: View {
             }
 
             Section {
-                Picker("DJ voice", selection: $settings.voice) {
+                Picker("DJ talks", selection: $settings.voice) {
                     ForEach(VoiceMode.allCases) { Text($0.title).tag($0) }
                 }
-                if settings.voice != .off {
-                    VStack(alignment: .leading) {
-                        Text("Music under the voice: \(Int(settings.voiceDuck * 100))%")
-                        Slider(value: $settings.voiceDuck, in: 0.1...0.7)
-                    }
+                NavigationLink {
+                    VoiceSettingsView()
+                } label: {
+                    LabeledContent("Voice", value: settings.voiceEngine.title)
                 }
             } header: {
                 Text("DJ voice")
             } footer: {
-                Text("A radio-style DJ that talks over the intro of the next song now and then. Turn it off for transitions only.")
+                Text("A radio-style DJ that talks over the start of the next song now and then. Turn it off for transitions only.")
             }
 
             Section("Sound") {
@@ -315,5 +315,139 @@ struct VerticalSlider: View {
                 value = range.lowerBound + f * (range.upperBound - range.lowerBound)
             })
         }
+    }
+}
+
+
+// MARK: - DJ voice
+
+struct VoiceSettingsView: View {
+    @EnvironmentObject var settings: Settings
+    @EnvironmentObject var player: PlayerController
+    @State private var keys: [String: String] = [:]
+    @State private var saved: [String: Bool] = [:]
+    @State private var elevenVoices: [VoiceOption] = []
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Voice", selection: $settings.voiceEngine) {
+                    ForEach(VoiceEngine.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } footer: {
+                Text(engineNote)
+            }
+
+            switch settings.voiceEngine {
+            case .system:
+                Section {
+                    Picker("iPhone voice", selection: Binding(get: { settings.systemVoiceId ?? "" }, set: { settings.systemVoiceId = $0.isEmpty ? nil : $0 })) {
+                        Text("Best available").tag("")
+                        ForEach(DJVoice.bestSystemVoices(), id: \.identifier) { v in
+                            Text("\(v.name) · \(quality(v)) · \(v.language)").tag(v.identifier)
+                        }
+                    }
+                } footer: {
+                    Text(DJVoice.hasNaturalSystemVoice
+                         ? "Premium voices sound the most natural."
+                         : "For a much more natural voice, download a Premium one: Settings › Accessibility › Spoken Content › Voices › English, then pick one marked Premium (like Zoe or Evan). It's free.")
+                }
+            case .openRouter, .openAI:
+                keySection(settings.voiceEngine.keyName!, title: settings.voiceEngine == .openAI ? "OpenAI API key" : "OpenRouter API key")
+                Section("Voice") {
+                    Picker("Voice", selection: $settings.cloudVoice) {
+                        ForEach(settings.voiceEngine.voices) { Text($0.name).tag($0.id) }
+                    }
+                }
+            case .elevenLabs:
+                keySection("elevenlabs", title: "ElevenLabs API key")
+                Section("Voice") {
+                    if elevenVoices.isEmpty {
+                        TextField("Voice ID", text: $settings.elevenVoiceId).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    } else {
+                        Picker("Voice", selection: $settings.elevenVoiceId) {
+                            ForEach(elevenVoices) { Text($0.name).tag($0.id) }
+                        }
+                    }
+                }
+                .task { elevenVoices = await VoiceMaker.elevenVoices() }
+            }
+
+            Section {
+                Toggle("AI writes what the DJ says", isOn: $settings.aiWriter)
+                if settings.aiWriter {
+                    if settings.voiceEngine != .openRouter { keyFields("openrouter", title: "OpenRouter API key") }
+                    TextField("Model", text: $settings.writerModel).autocorrectionDisabled().textInputAutocapitalization(.never)
+                }
+            } header: {
+                Text("Script")
+            } footer: {
+                Text("With an OpenRouter key, an AI writes a fresh line for every song — what you'd hear from a real host. Without one, the DJ uses its own hand-written lines.")
+            }
+
+            Section {
+                Button {
+                    player.voice.preview(player.current)
+                } label: {
+                    Label("Hear it", systemImage: "play.circle.fill")
+                }
+            } footer: {
+                Text("Lines and their recordings are made during the song before, so the DJ comes in right on the mix. Recordings are kept on the phone, so nothing is paid for twice.")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.bg)
+        .navigationTitle("DJ voice")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var engineNote: String {
+        switch settings.voiceEngine {
+        case .system: return "Free and works offline. Sounds best with a Premium voice installed."
+        case .openRouter: return "Uses your OpenRouter key for the voice too. Experimental: if a line doesn't come back as audio, the iPhone voice reads it."
+        case .openAI: return "Very natural, and costs a fraction of a cent per line."
+        case .elevenLabs: return "The most human-sounding voices. Uses characters from your ElevenLabs plan."
+        }
+    }
+
+    private func quality(_ v: AVSpeechSynthesisVoice) -> String {
+        switch v.quality {
+        case .premium: return "Premium"
+        case .enhanced: return "Enhanced"
+        default: return "Basic"
+        }
+    }
+
+    private func keySection(_ name: String, title: String) -> some View {
+        Section { keyFields(name, title: title) } header: { Text("Key") } footer: {
+            Text("Saved in the iPhone's Keychain — never in the app's code, and it stays through updates.")
+        }
+    }
+
+    @ViewBuilder
+    private func keyFields(_ name: String, title: String) -> some View {
+        let has = saved[name] ?? (Keychain.get(name) != nil)
+        HStack {
+            SecureField(has ? "Saved ••••••••" : title, text: Binding(get: { keys[name] ?? "" }, set: { keys[name] = $0 }))
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                .onSubmit { save(name) }
+            if !(keys[name] ?? "").isEmpty {
+                Button("Save") { save(name) }
+            } else if has {
+                Button("Remove", role: .destructive) {
+                    Keychain.set(name, nil)
+                    saved[name] = false
+                }
+                .font(.footnote)
+            }
+        }
+    }
+
+    private func save(_ name: String) {
+        Keychain.set(name, keys[name])
+        saved[name] = Keychain.get(name) != nil
+        keys[name] = ""
     }
 }

@@ -7,8 +7,13 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var albums: [Album] = []
     @Published private(set) var artists: [Artist] = []
     @Published private(set) var playlists: [Playlist] = []
+    /// the active profile's own things: likes, playlists, history
+    @Published private(set) var user = ProfileData()
+    /// liked songs as Plex rating keys (for quick lookups)
     @Published private(set) var likes: Set<String> = []
-    @Published private(set) var history: [String] = []          // track ids, newest first
+    var history: [String] { user.history }
+    /// songs loved in Plex itself (used to fill a brand-new profile's Liked Songs)
+    private(set) var plexLoved: [String] = []
     @Published private(set) var syncText: String?
     @Published private(set) var syncError: String?
     @Published private(set) var syncedAt: Double = 0
@@ -23,7 +28,12 @@ final class LibraryStore: ObservableObject {
     private(set) var genres: [Genre] = []
 
     private let fileURL = FileManager.appSupport.appendingPathComponent("library.json")
-    private let historyKey = "history"
+    private(set) var profileId: String?
+    /// the Plex server's id: part of the website's song ids
+    var serverId = "" { didSet { if serverId != oldValue { rebuild() } } }
+    private(set) var webIdToKey: [String: String] = [:]
+    /// called when the profile's likes / playlists change (so they're saved to the cloud)
+    var onUserChange: (() -> Void)?
 
     var isEmpty: Bool { tracks.isEmpty }
     var syncing: Bool { syncText != nil }
@@ -31,7 +41,6 @@ final class LibraryStore: ObservableObject {
     // MARK: load / save
 
     func load() {
-        history = UserDefaults.standard.stringArray(forKey: historyKey) ?? []
         guard let data = try? Data(contentsOf: fileURL),
               let snap = try? JSONDecoder().decode(LibrarySnapshot.self, from: data) else { return }
         apply(snap)
@@ -42,14 +51,14 @@ final class LibraryStore: ObservableObject {
         albums = s.albums
         artists = s.artists
         playlists = s.playlists
-        likes = Set(s.likes)
+        plexLoved = s.likes
         syncedAt = s.syncedAt
         rebuild()
     }
 
     private func save() {
         let snap = LibrarySnapshot(tracks: tracks, albums: albums, artists: artists, playlists: playlists,
-                                   likes: Array(likes), syncedAt: syncedAt)
+                                   likes: plexLoved, syncedAt: syncedAt)
         let url = fileURL
         Task.detached(priority: .utility) {
             if let data = try? JSONEncoder().encode(snap) { try? data.write(to: url, options: .atomic) }
@@ -57,12 +66,52 @@ final class LibraryStore: ObservableObject {
     }
 
     func clear() {
-        tracks = []; albums = []; artists = []; playlists = []; likes = []; history = []
+        tracks = []; albums = []; artists = []; playlists = []; plexLoved = []
         syncedAt = 0
         rebuild()
         try? FileManager.default.removeItem(at: fileURL)
-        UserDefaults.standard.removeObject(forKey: historyKey)
     }
+
+    // MARK: the active profile
+
+    private func userURL(_ id: String) -> URL { FileManager.appSupport.appendingPathComponent("profile-\(id).json") }
+
+    func loadUser(_ id: String?) {
+        profileId = id
+        if let id, let d = try? Data(contentsOf: userURL(id)), let u = try? JSONDecoder().decode(ProfileData.self, from: d) {
+            user = u
+        } else {
+            user = ProfileData()
+        }
+        refreshLikes()
+    }
+
+    func deleteUser(_ id: String) { try? FileManager.default.removeItem(at: userURL(id)) }
+
+    /// change the profile's data (saved, and later pushed to the cloud)
+    func updateUser(sync: Bool = true, _ change: (inout ProfileData) -> Void) {
+        var u = user
+        change(&u)
+        user = u
+        refreshLikes()
+        saveUser()
+        if sync { onUserChange?() }
+    }
+
+    func saveUser() {
+        guard let id = profileId else { return }
+        let u = user, url = userURL(id)
+        Task.detached(priority: .utility) {
+            if let d = try? JSONEncoder().encode(u) { try? d.write(to: url, options: .atomic) }
+        }
+    }
+
+    private func refreshLikes() {
+        likes = Set(user.likes.compactMap { webIdToKey[$0] })
+    }
+
+    func webId(_ t: Track) -> String { Codec.webTrackId(server: serverId, key: t.id) }
+    func track(webId: String) -> Track? { webIdToKey[webId].flatMap { trackById[$0] } }
 
     private func rebuild() {
         trackById = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -87,6 +136,10 @@ final class LibraryStore: ObservableObject {
             }
         }
         genres = g.map { Genre(name: $0.key, count: $0.value) }.sorted { $0.count > $1.count }
+        var w: [String: String] = [:]
+        if !serverId.isEmpty { for t in tracks { w[Codec.webTrackId(server: serverId, key: t.id)] = t.id } }
+        webIdToKey = w
+        refreshLikes()
     }
 
     // MARK: sync
@@ -136,7 +189,7 @@ final class LibraryStore: ObservableObject {
             albums = newAlbums.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
             artists = newArtists.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
             playlists = pls
-            likes = newLikes
+            plexLoved = Array(newLikes)
             syncedAt = Date().timeIntervalSince1970
             rebuild()
             save()
@@ -149,23 +202,89 @@ final class LibraryStore: ObservableObject {
 
     func isLiked(_ t: Track) -> Bool { likes.contains(t.id) }
 
-    func toggleLike(_ t: Track, ep: PlexEndpoint?) {
+    /// likes belong to the profile (each person has their own Liked Songs)
+    func toggleLike(_ t: Track, ep: PlexEndpoint? = nil) {
+        let w = webId(t)
         let loved = !likes.contains(t.id)
-        if loved { likes.insert(t.id) } else { likes.remove(t.id) }
-        save()
-        if let ep { Task { await PlexAPI.rate(ep, key: t.id, loved: loved) } }
+        updateUser { u in
+            u.likes.removeAll { $0 == w }
+            let now = Date().timeIntervalSince1970 * 1000
+            if loved {
+                u.likes.insert(w, at: 0)
+                u.likedAt[w] = now
+                u.unliked[w] = nil
+            } else {
+                u.likedAt[w] = nil
+                u.unliked[w] = now
+            }
+        }
+    }
+
+    /// a new profile starts with the songs loved in Plex
+    func seedLikesFromPlex() {
+        guard !user.seeded, profileId != nil, !tracks.isEmpty, !serverId.isEmpty else { return }
+        let ids = plexLoved.compactMap { trackById[$0] }.map { webId($0) }
+        updateUser(sync: false) { u in
+            for w in ids where !u.likes.contains(w) { u.likes.append(w) }
+            u.seeded = true
+        }
     }
 
     func addHistory(_ t: Track) {
-        history.removeAll { $0 == t.id }
-        history.insert(t.id, at: 0)
-        if history.count > 300 { history.removeLast(history.count - 300) }
-        UserDefaults.standard.set(history, forKey: historyKey)
+        updateUser(sync: false) { u in
+            u.history.removeAll { $0 == t.id }
+            u.history.insert(t.id, at: 0)
+            if u.history.count > 300 { u.history.removeLast(u.history.count - 300) }
+        }
+    }
+
+    // MARK: profile playlists
+
+    var userPlaylists: [UserPlaylist] { user.playlists.sorted { $0.updated > $1.updated } }
+
+    func userPlaylist(_ id: String) -> UserPlaylist? { user.playlists.first { $0.id == id } }
+
+    func tracks(in p: UserPlaylist) -> [Track] { p.trackIds.compactMap { track(webId: $0) } }
+
+    @discardableResult
+    func createPlaylist(_ name: String, tracks: [Track] = []) -> UserPlaylist {
+        let p = UserPlaylist.make(name.isEmpty ? "My playlist #\(user.playlists.count + 1)" : name, trackIds: tracks.map { webId($0) })
+        updateUser { $0.playlists.append(p) }
+        return p
+    }
+
+    func editPlaylist(_ id: String, _ change: (inout UserPlaylist) -> Void) {
+        updateUser { u in
+            guard let i = u.playlists.firstIndex(where: { $0.id == id }) else { return }
+            change(&u.playlists[i])
+            u.playlists[i].updated = Date().timeIntervalSince1970 * 1000
+        }
+    }
+
+    /// adds the songs that aren't already in it; returns how many were added
+    @discardableResult
+    func add(_ tracks: [Track], to id: String) -> Int {
+        var added = 0
+        editPlaylist(id) { p in
+            for t in tracks {
+                let w = webId(t)
+                if !p.trackIds.contains(w) { p.trackIds.append(w); added += 1 }
+            }
+        }
+        return added
+    }
+
+    func deletePlaylist(_ id: String) {
+        updateUser { u in
+            u.playlists.removeAll { $0.id == id }
+            u.plDeleted[id] = Date().timeIntervalSince1970 * 1000
+        }
     }
 
     // MARK: views of the library
 
-    var likedTracks: [Track] { tracks.filter { likes.contains($0.id) } }
+    /// newest like first
+    var likedTracks: [Track] { user.likes.compactMap { track(webId: $0) } }
 
     var recentlyAdded: [Album] { Array(albums.sorted { $0.addedAt > $1.addedAt }.prefix(20)) }
 

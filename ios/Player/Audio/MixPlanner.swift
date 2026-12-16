@@ -387,6 +387,93 @@ enum MixPlanner {
         return p
     }
 
+    /// "Mix now": let the playing song run on for a few more seconds, then do a short proper mix that
+    /// starts on a bar line — beat-matched when both songs allow it.
+    static func soon(a: Track, aAn: Analysis?, pos: Double, durA: Double, b: Track, bAn: Analysis?,
+                     skipSilence: Bool, beatMatch: Bool, maxStretch: Double, lead: Double = 6) -> MixPlan {
+        let leadB = skipSilence ? max(0, (bAn?.leadIn ?? 0) - 0.03) : 0
+        var p = MixPlan(style: .crossfade, title: "Crossfade", mixStart: pos + lead * 0.6, overlap: 4, bStart: leadB)
+        p.bpmA = aAn?.bpm
+        p.bpmB = bAn?.bpm
+        p.keyA = aAn?.key
+        p.keyB = bAn?.key
+        p.keyFit = Camelot.compat(aAn?.key, bAn?.key)
+        let room = durA - 0.3
+        let gA: Analysis? = aAn?.beatMatchable == true ? aAn : nil
+        let gB: Analysis? = bAn?.beatMatchable == true ? bAn : nil
+
+        // where B comes in: its first bar of music
+        var entry = leadB
+        if let gB, let bar = gB.bar {
+            var e = gB.barAt(leadB, up: true)
+            if e - leadB > bar * 0.6 { e -= bar }
+            if e < 0 { e += bar }
+            entry = e
+        }
+
+        var rate: Double?
+        if beatMatch, let ba = gA?.bpm, let bb = gB?.bpm {
+            var r = ba / bb
+            if r > 1.45 { r /= 2 } else if r < 0.69 { r *= 2 }
+            if abs(r - 1) <= maxStretch { rate = r }
+        }
+
+        if let gA, let beat = gA.beat, let bar = gA.bar {
+            // the first bar line at least `lead` seconds away; a 4-bar phrase line if one is close
+            var start = gA.barAt(pos + lead, up: true)
+            if let d = gA.downbeat {
+                let phrase = bar * 4
+                let ph = d + ceil((pos + lead - d) / phrase) * phrase
+                if ph - start <= bar * 1.01 { start = ph }
+            }
+            if let rate, gB != nil {
+                for beats in (beat * 16 <= 9 ? [16, 8] : [8]) {
+                    let len = Double(beats) * beat
+                    guard start + len <= room else { continue }
+                    p.style = .blend
+                    p.mixStart = start
+                    p.overlap = len
+                    p.bStart = entry
+                    p.rate = rate
+                    p.beats = beats
+                    p.beat = beat
+                    let bars = max(1, beats / 4)
+                    p.swapAt = Double(max(1, Int((Double(bars) / 2).rounded()))) / Double(bars)
+                    p.midSwapAt = p.swapAt
+                    p.keySafe = (p.keyFit ?? 1) >= 0.6
+                    p.rateReturn = abs(rate - 1) > 0.002 ? beat * 16 : 0
+                    p.exitKind = "phrase"
+                    p.title = title(p)
+                    p.steps = steps(p, a: a, b: b)
+                    return p
+                }
+            }
+            // no beat-match: echo out on the bar line, the next song lands on its first beat
+            var at = start
+            if at + beat * 2 > room { at = gA.beatAt(pos + min(lead, 2), up: true) }
+            if at + beat * 2 <= room {
+                p.style = .echo
+                p.mixStart = at
+                p.overlap = beat * 2
+                p.bEntryOffset = p.overlap
+                p.tail = beat * 6
+                p.echoTime = min(1.5, beat * 0.75)
+                p.beat = beat
+                p.bStart = entry
+                p.title = "Echo out"
+                p.steps = steps(p, a: a, b: b)
+                return p
+            }
+        }
+        if p.mixStart + p.overlap > room {
+            p.mixStart = pos + 0.1
+            p.overlap = max(0.05, min(1.5, durA - pos - 0.15))
+        }
+        p.title = "Crossfade · \(Int(p.overlap.rounded()))s"
+        p.steps = steps(p, a: a, b: b)
+        return p
+    }
+
     static func title(_ p: MixPlan) -> String {
         var s: String
         switch p.style {
@@ -467,12 +554,13 @@ enum MixPerformer {
             B.fader = fadeIn(x)
         case .blend:
             let sw = D * p.swapAt, mid = D * p.midSwapAt
-            A.fader = t < D * 0.5 ? lerp(1, 0.92, seg(t, D * 0.25, D * 0.05)) : 0.92 * fadeOut(seg(t, D * 0.55, D * 0.45))
+            // while both play, each sits ~2 dB down so the sum doesn't hit the limiter
+            A.fader = t < D * 0.5 ? lerp(1, 0.8, seg(t, D * 0.1, D * 0.3)) : 0.8 * fadeOut(seg(t, D * 0.55, D * 0.45))
             A.low = lerp(0, Knobs.kill, seg(t, sw, 0.12))
             A.mid = lerp(0, -5, seg(t, mid, beat))
             A.high = lerp(0, -8, seg(t, D * 0.65, D * 0.35))
             A.hp = sweep(10, 180, seg(t, D * 0.6, D * 0.4))
-            B.fader = t < D * 0.7 ? 0.92 * fadeIn(seg(t, 0, D * 0.3)) : lerp(0.92, 1, seg(t, D * 0.7, D * 0.3))
+            B.fader = t < D * 0.7 ? 0.8 * fadeIn(seg(t, 0, D * 0.3)) : lerp(0.8, 1, seg(t, D * 0.7, D * 0.3))
             B.low = lerp(Knobs.kill, 0, seg(t, sw, 0.12))
             B.high = lerp(-9, 0, seg(t, D * 0.1, D * 0.4))
             B.mid = p.keySafe ? 0 : lerp(-7, 0, seg(t, mid, beat))
@@ -508,8 +596,7 @@ enum MixPerformer {
             }
         case .brake:
             let x = seg(t, 0, D)
-            A.rate = lerp(1, 0.1, powf(x, 0.8))
-            A.pitch = lerp(0, -1800, x)
+            A.spin = lerp(1, 0.25, powf(x, 0.8))
             A.fader = fadeOut(seg(t, D * 0.5, D * 0.5))
         case .cut:
             A.fader = fadeOut(seg(t, 0, D))
@@ -527,6 +614,7 @@ final class ActiveMix {
     var handedOver = false
     var aStopped = false
     var drift: Double = 0          // beat-lock error, smoothed
+    var nudge: Double = 1          // beat-lock tempo correction, eased
 
     init(plan: MixPlan, a: Deck, b: Deck, hostStart: Double) {
         self.plan = plan
@@ -579,15 +667,21 @@ final class Automator {
         // beat lock: nudge the next song's tempo so its beats stay on the playing song's beats
         if p.style == .blend, t > p.bEntryOffset + 0.5, t < p.overlap - 0.05, m.b.isPlaying {
             let now = HostClock.now
-            if now - lastLock > 0.05 {
+            // positions are only known to a render buffer or so, so the error is averaged over a couple
+            // of seconds and only a real drift is corrected, slowly (a wobbling tempo sounds awful)
+            if now - lastLock > 0.1 {
                 lastLock = now
                 let expected = p.bStart + (m.a.position - (p.mixStart + p.bEntryOffset)) * p.rate
                 let err = m.b.position - expected
-                if abs(err) < 0.25 { m.drift = m.drift * 0.8 + err * 0.2 }
+                if abs(err) < 0.2 { m.drift = m.drift * 0.95 + err * 0.05 }
             }
-            if abs(m.drift) > 0.004 {
-                kb.rate = Float(p.rate * (1 - clamp(m.drift * 1.5, -0.015, 0.015)))
+            if abs(m.drift) > 0.012 {
+                let want = 1 - clamp((abs(m.drift) - 0.008) * (m.drift > 0 ? 0.4 : -0.4), -0.004, 0.004)
+                m.nudge = m.nudge * 0.97 + want * 0.03
+            } else {
+                m.nudge = m.nudge * 0.97 + 0.03
             }
+            kb.rate *= Float(m.nudge)
         }
         _ = ka
         m.b.apply(kb)

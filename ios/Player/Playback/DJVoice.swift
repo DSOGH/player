@@ -1,115 +1,553 @@
 import AVFoundation
+import CryptoKit
+import Security
 
-/// An optional radio-style DJ who talks over the intro of the next song (the music ducks under it).
-final class DJVoice: NSObject, AVSpeechSynthesizerDelegate {
+struct VoiceOption: Identifiable, Hashable {
+    let id: String
+    let name: String
+}
+
+/// Who speaks for the DJ.
+enum VoiceEngine: String, CaseIterable, Identifiable {
+    case system, openRouter, openAI, elevenLabs
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .system: return "iPhone voice (free)"
+        case .openRouter: return "OpenRouter (experimental)"
+        case .openAI: return "OpenAI"
+        case .elevenLabs: return "ElevenLabs (most human)"
+        }
+    }
+    /// which saved key it needs
+    var keyName: String? {
+        switch self {
+        case .system: return nil
+        case .openRouter: return "openrouter"
+        case .openAI: return "openai"
+        case .elevenLabs: return "elevenlabs"
+        }
+    }
+    var voices: [VoiceOption] {
+        switch self {
+        case .openAI, .openRouter:
+            return [("ash", "Ash · warm, low"), ("ballad", "Ballad · smooth"), ("coral", "Coral · bright"),
+                    ("echo", "Echo · calm"), ("sage", "Sage · easy"), ("verse", "Verse · lively"),
+                    ("alloy", "Alloy · neutral"), ("shimmer", "Shimmer · soft"), ("nova", "Nova · upbeat"),
+                    ("onyx", "Onyx · deep")].map { VoiceOption(id: $0.0, name: $0.1) }
+        default: return []
+        }
+    }
+}
+
+/// API keys live in the iPhone's Keychain (never in the app's code or in iCloud backups).
+enum Keychain {
+    private static let service = "com.dsogh.player.keys"
+
+    static func get(_ name: String) -> String? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                kSecAttrAccount as String: name, kSecReturnData as String: true,
+                                kSecMatchLimit as String: kSecMatchLimitOne]
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+        let s = String(data: d, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return s?.isEmpty == false ? s : nil
+    }
+
+    static func set(_ name: String, _ value: String?) {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                kSecAttrAccount as String: name]
+        SecItemDelete(q as CFDictionary)
+        guard let v = value?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else { return }
+        var add = q
+        add[kSecValueData as String] = Data(v.utf8)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+    }
+}
+
+/// A radio-style DJ who talks over the start of the next song (the music ducks under it).
+/// Lines are written (by an AI, if you've added an OpenRouter key) and turned into speech while the
+/// current song is still playing, so the DJ comes in right on the mix.
+@MainActor
+final class DJVoice: NSObject {
     private let synth = AVSpeechSynthesizer()
+    private var audio: AVAudioPlayer?
     private var count = 0
     private var spokeIntro = false
+    private var recent: [String] = []
+    private var prepared: [String: Prepared] = [:]
+    private let settings = Settings.shared
     /// true while talking (the player ducks the music)
     var onTalking: ((Bool) -> Void)?
+    /// the listener's first name, for a personal hello now and then
+    var listenerName: String?
+
+    final class Prepared {
+        let trackId: String
+        let fallback: String
+        var text: String?
+        var file: URL?
+        var done = false
+        var task: Task<Void, Never>?
+        init(trackId: String, fallback: String) {
+            self.trackId = trackId
+            self.fallback = fallback
+        }
+    }
+
+    struct Context {
+        var prev: Track?
+        var track: Track
+        var plan: MixPlan?
+        var analysis: Analysis?
+        var intro: Bool
+    }
 
     override init() {
         super.init()
         synth.delegate = self
     }
 
-    private lazy var voice: AVSpeechSynthesisVoice? = {
-        let english = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("en") }
-        let ranked = english.sorted { v1, v2 in
-            func score(_ v: AVSpeechSynthesisVoice) -> Int {
-                var s = v.quality.rawValue * 10
-                if v.language == "en-US" { s += 3 }
-                if v.language == "en-GB" { s += 2 }
-                return s
-            }
-            return score(v1) > score(v2)
-        }
-        return ranked.first ?? AVSpeechSynthesisVoice(language: "en-US")
-    }()
-
-    var isTalking: Bool { synth.isSpeaking }
+    var isTalking: Bool { synth.isSpeaking || audio?.isPlaying == true }
 
     func stop() {
         if synth.isSpeaking { synth.stopSpeaking(at: .word) }
+        if let a = audio, a.isPlaying {
+            a.setVolume(0, fadeDuration: 0.25)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                a.stop()
+                if self?.audio === a { self?.audio = nil; self?.onTalking?(false) }
+            }
+        }
     }
 
     func reset() {
         count = 0
         spokeIntro = false
+        for p in prepared.values { p.task?.cancel() }
+        prepared = [:]
     }
 
-    private func say(_ text: String) {
-        let u = AVSpeechUtterance(string: text)
-        u.voice = voice
-        u.rate = 0.5
-        u.pitchMultiplier = 1.02
-        u.preUtteranceDelay = 0.15
-        u.postUtteranceDelay = 0.1
-        onTalking?(true)
-        synth.speak(u)
+    // MARK: - when to talk
+
+    private func willTalk(after n: Int, mode: VoiceMode) -> Bool {
+        switch mode {
+        case .off: return false
+        case .short: return n % 4 == 0
+        case .chatty: return n % 2 == 0
+        }
+    }
+
+    /// Get the line for the next transition ready (call as soon as the next song and the mix are known).
+    func prepare(from prev: Track?, to t: Track, plan: MixPlan?, analysis: Analysis?, mode: VoiceMode) {
+        guard willTalk(after: count + 1, mode: mode) else { return }
+        if let p = prepared[t.id], p.task != nil { return }
+        start(Context(prev: prev, track: t, plan: plan, analysis: analysis, intro: false), mode: mode)
     }
 
     /// First song of a session
     func intro(_ t: Track, mode: VoiceMode) {
         guard mode != .off, !spokeIntro else { return }
         spokeIntro = true
-        let lines = [
-            "Hey, it's your DJ. I'll keep the music going. Starting with \(t.artist).",
-            "Alright, I've got the decks. Let's kick things off with \(t.title), by \(t.artist).",
-            "Welcome back. Settle in, here's \(t.artist).",
-            "Your DJ here. No skips needed, I've got this. Here's \(t.title).",
-        ]
-        say(lines.randomElement()!)
+        let p = prepared[t.id] ?? start(Context(prev: nil, track: t, plan: nil, analysis: nil, intro: true), mode: mode)
+        speak(p, waitUpTo: 5)
+    }
+
+    /// Start writing an intro for the first song while it downloads.
+    func prepareIntro(_ t: Track, mode: VoiceMode) {
+        guard mode != .off, !spokeIntro, prepared[t.id] == nil else { return }
+        start(Context(prev: nil, track: t, plan: nil, analysis: nil, intro: true), mode: mode)
     }
 
     /// After a transition, over the new song's intro
     func afterMix(from prev: Track?, to t: Track, plan: MixPlan?, analysis: Analysis?, mode: VoiceMode) {
         guard mode != .off else { return }
         count += 1
-        if mode == .short {
-            guard count % 4 == 0 else { return }
-            let lines = [
-                "\(t.title), \(t.artist).",
-                "This is \(t.artist).",
-                "Here's \(t.title).",
-                "\(t.artist), keeping it going.",
-            ]
-            say(lines.randomElement()!)
-            return
+        guard willTalk(after: count, mode: mode) else { return }
+        let p = prepared[t.id] ?? start(Context(prev: prev, track: t, plan: plan, analysis: analysis, intro: false), mode: mode)
+        speak(p, waitUpTo: 3)
+        // old ones are no use any more
+        prepared = prepared.filter { $0.key == t.id }
+    }
+
+    /// Hear the voice now (Settings)
+    func preview(_ t: Track?) {
+        stop()
+        let track = t ?? Track(id: "preview", title: "Blinding Lights", artist: "The Weeknd", album: "After Hours", albumArtist: "",
+                               albumKey: "", artistKey: "", index: 1, disc: 1, year: 2020, duration: 200, partKey: "",
+                               container: "", codec: "", thumb: nil, addedAt: 0, genre: "Pop", rating: 0, bitrate: 0)
+        prepared[track.id] = nil
+        let p = start(Context(prev: nil, track: track, plan: nil, analysis: nil, intro: true), mode: .chatty)
+        speak(p, waitUpTo: 12)
+    }
+
+    @discardableResult
+    private func start(_ c: Context, mode: VoiceMode) -> Prepared {
+        let short = mode == .short
+        let name = listenerName
+        let p = Prepared(trackId: c.track.id, fallback: DJWriter.template(c, short: short, listener: name))
+        prepared[c.track.id] = p
+        let engine = settings.voiceEngine
+        let wantsAI = settings.aiWriter && Keychain.get("openrouter") != nil
+        let recentLines = recent
+        let model = settings.writerModel
+        p.task = Task {
+            var text: String?
+            if wantsAI { text = await DJWriter.write(c, short: short, recent: recentLines, listener: name, model: model) }
+            let line = text ?? p.fallback
+            p.text = line
+            if engine != .system, !Task.isCancelled { p.file = await VoiceMaker.audio(for: line, engine: engine) }
+            p.done = true
         }
-        guard count % 2 == 0 else { return }
-        var parts: [String] = []
-        if let prev, prev.artist != t.artist, Bool.random() {
-            parts.append(["That was \(prev.artist).", "That was \(prev.title).", "Coming out of \(prev.artist)."].randomElement()!)
+        return p
+    }
+
+    // MARK: - speaking
+
+    private func speak(_ p: Prepared, waitUpTo seconds: Double) {
+        Task {
+            // wait for the line (and its voice) to be ready, but not forever: a late line is worse than a plain one
+            let deadline = Date().addingTimeInterval(seconds)
+            while !p.done, Date() < deadline {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            let text = p.text ?? p.fallback
+            remember(text)
+            if p.text == text, let f = p.file, play(f) { return }
+            sayWithSystemVoice(text)
         }
-        parts.append([
-            "Now, \(t.artist) with \(t.title).",
-            "Here's \(t.title), by \(t.artist).",
-            "Next up, \(t.artist).",
-            "Let's go to \(t.artist).",
-        ].randomElement()!)
-        if let plan {
-            if plan.style == .blend, let bpm = plan.bpmA, Bool.random() {
-                parts.append("Keeping it locked at \(Int(bpm.rounded())) beats per minute.")
-            } else if let fit = plan.keyFit, fit >= 0.99, Bool.random() {
-                parts.append("Same key. Smooth.")
-            } else if let bpmA = plan.bpmA, let bpmB = plan.bpmB, bpmB > bpmA * 1.06 {
-                parts.append("Picking up the pace a little.")
-            } else if let bpmA = plan.bpmA, let bpmB = plan.bpmB, bpmB < bpmA * 0.94 {
-                parts.append("Bringing it down a notch.")
+    }
+
+    private func remember(_ text: String) {
+        recent.append(text)
+        if recent.count > 8 { recent.removeFirst() }
+    }
+
+    private func play(_ url: URL) -> Bool {
+        guard let a = try? AVAudioPlayer(contentsOf: url) else { return false }
+        a.delegate = self
+        a.volume = 1
+        audio?.stop()
+        audio = a
+        onTalking?(true)
+        // a beat for the music to duck first
+        a.play(atTime: a.deviceCurrentTime + 0.35)
+        return true
+    }
+
+    private func sayWithSystemVoice(_ text: String) {
+        // sentence by sentence, with small pauses: sounds far less robotic than one long utterance
+        let parts = text.split(whereSeparator: { ".!?".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let v = systemVoice
+        onTalking?(true)
+        for (i, s) in (parts.isEmpty ? [text] : parts).enumerated() {
+            let u = AVSpeechUtterance(string: s + ".")
+            u.voice = v
+            u.rate = v?.quality == .premium ? 0.5 : 0.52
+            u.pitchMultiplier = 1.0
+            u.preUtteranceDelay = i == 0 ? 0.35 : 0.05
+            u.postUtteranceDelay = 0.18
+            synth.speak(u)
+        }
+    }
+
+    /// the best voice on the phone: Premium > Enhanced > default, the one chosen in Settings if any
+    var systemVoice: AVSpeechSynthesisVoice? {
+        if let id = settings.systemVoiceId, let v = AVSpeechSynthesisVoice(identifier: id) { return v }
+        return Self.bestSystemVoices().first ?? AVSpeechSynthesisVoice(language: "en-US")
+    }
+
+    static func bestSystemVoices() -> [AVSpeechSynthesisVoice] {
+        AVSpeechSynthesisVoice.speechVoices()
+            .filter { v in
+                guard v.language.hasPrefix("en") else { return false }
+                if #available(iOS 17.0, *) { return !v.voiceTraits.contains(.isNoveltyVoice) }
+                return true
+            }
+            .sorted { a, b in
+                func score(_ v: AVSpeechSynthesisVoice) -> Int {
+                    var s = v.quality.rawValue * 10
+                    if v.language == Locale.current.identifier.replacingOccurrences(of: "_", with: "-") { s += 4 }
+                    if v.language == "en-US" { s += 3 }
+                    if v.language == "en-GB" { s += 2 }
+                    return s
+                }
+                return score(a) > score(b)
+            }
+    }
+
+    static var hasNaturalSystemVoice: Bool { bestSystemVoices().first.map { $0.quality != .default } ?? false }
+}
+
+extension DJVoice: AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor in if !self.synth.isSpeaking { self.onTalking?(false) } }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.onTalking?(false) }
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor in
+            if self.audio === player { self.audio = nil }
+            self.onTalking?(false)
+        }
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        Task { @MainActor in self.onTalking?(false) }
+    }
+}
+
+// MARK: - what the DJ says
+
+enum DJWriter {
+    static let referer = "https://dsogh.github.io/player/"
+
+    private static func timeOfDay() -> String {
+        let h = Calendar.current.component(.hour, from: Date())
+        switch h {
+        case 5..<12: return "morning"
+        case 12..<17: return "afternoon"
+        case 17..<22: return "evening"
+        default: return "late night"
+        }
+    }
+
+    private static func describe(_ c: Context) -> String {
+        let t = c.track
+        var s = "Next song: \"\(t.title)\" by \(t.artist)"
+        if !t.album.isEmpty, t.album != t.title { s += ", from the album \"\(t.album)\"" }
+        if t.year > 0 { s += " (\(t.year))" }
+        if !t.genre.isEmpty { s += ". Genre: \(t.genre)" }
+        s += "."
+        if let p = c.prev { s += " The song before it: \"\(p.title)\" by \(p.artist)." }
+        if let plan = c.plan {
+            s += " The mix between them: \(plan.title)."
+            if let a = plan.bpmA, let b = plan.bpmB {
+                if b > a * 1.06 { s += " The tempo goes up." } else if b < a * 0.94 { s += " The tempo comes down." }
             }
         }
-        if t.year > 0, t.year < 2005, Int.random(in: 0..<4) == 0 {
-            parts.append("A throwback from \(t.year).")
+        s += " It's \(timeOfDay()) for the listener."
+        return s
+    }
+
+    typealias Context = DJVoice.Context
+
+    /// An AI writes the line (OpenRouter). nil if it couldn't, in time.
+    static func write(_ c: Context, short: Bool, recent: [String], listener: String?, model: String) async -> String? {
+        guard let key = Keychain.get("openrouter") else { return nil }
+        var system = """
+        You are the DJ inside a music app, like Spotify's AI DJ: a real-sounding radio host talking to one person \
+        between songs. Write exactly what you say over the first seconds of the next song.
+        Rules: \(short ? "one short sentence, under 14 words" : "one or two short sentences, under 30 words"). \
+        Casual, warm, confident, like you're actually in the room — use contractions and natural rhythm. \
+        Mention the artist or the song naturally. You may add one small true detail (the era, the album, the vibe) \
+        only if you're certain it's accurate; never make up facts, chart positions or quotes. \
+        No emojis, hashtags, stage directions, sound effects or quotation marks. Don't say "Alright" or "Up next" at \
+        the start every time. Plain spoken English only.
+        """
+        if let listener, !listener.isEmpty, c.intro { system += " The listener's name is \(listener); you can greet them by it." }
+        if !recent.isEmpty { system += "\nThings you've said recently (don't repeat their wording): " + recent.suffix(5).joined(separator: " | ") }
+        let user = (c.intro ? "This is the first song of the session — say hi and kick it off. " : "") + describe(c)
+        let body: [String: Any] = [
+            "model": model.isEmpty ? "openai/gpt-4o-mini" : model,
+            "messages": [["role": "system", "content": system], ["role": "user", "content": user]],
+            "max_tokens": 90,
+            "temperature": 0.9,
+        ]
+        var r = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/chat/completions")!, timeoutInterval: 12)
+        r.httpMethod = "POST"
+        r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        r.setValue(referer, forHTTPHeaderField: "HTTP-Referer")
+        r.setValue("Player", forHTTPHeaderField: "X-Title")
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let res = try? await URLSession.shared.data(for: r),
+              (res.1 as? HTTPURLResponse)?.statusCode == 200,
+              let j = try? JSONSerialization.jsonObject(with: res.0) as? [String: Any],
+              let msg = ((j["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any])?["content"] as? String
+        else { return nil }
+        var line = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+        line = line.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”'"))
+        line = line.replacingOccurrences(of: "\\*[^*]*\\*", with: "", options: .regularExpression) // *stage directions*
+        line = line.replacingOccurrences(of: "\\([^)]*\\)", with: "", options: .regularExpression)
+        line = line.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        guard line.count >= 4, line.count <= 260 else { return nil }
+        return line
+    }
+
+    /// Hand-written lines, for when there's no AI (still written to be said out loud).
+    static func template(_ c: Context, short: Bool, listener: String?) -> String {
+        let t = c.track
+        let a = t.artist, s = t.title
+        if c.intro {
+            let hi = listener.map { "Hey \($0)" } ?? "Hey"
+            return [
+                "\(hi), it's your DJ. I've got the music from here — starting with \(a).",
+                "\(hi). Good \(timeOfDay() == "late night" ? "to have you up late" : timeOfDay()). Let's ease in with \(s), by \(a).",
+                "Welcome back. Get comfortable — here's \(a).",
+                "\(hi), I'm on the decks tonight. First up, \(s).",
+            ].randomElement()!
         }
-        say(parts.joined(separator: " "))
+        if short {
+            return ["\(s), \(a).", "This is \(a).", "Here's \(s).", "\(a) — keeping it moving."].randomElement()!
+        }
+        var parts: [String] = []
+        if let p = c.prev, p.artist != a, Bool.random() {
+            parts.append(["That was \(p.artist).", "\(p.title), from \(p.artist), right there.", "Coming out of \(p.artist)…"].randomElement()!)
+        }
+        parts.append(["And now, \(a), with \(s).", "Here's \(s), by \(a).", "Let's go over to \(a).", "This one's \(s)."].randomElement()!)
+        if let plan = c.plan {
+            if let fit = plan.keyFit, fit >= 0.99, Bool.random() {
+                parts.append("Same key, so that one just slides right in.")
+            } else if let x = plan.bpmA, let y = plan.bpmB, y > x * 1.06 {
+                parts.append("Picking the pace up a little.")
+            } else if let x = plan.bpmA, let y = plan.bpmB, y < x * 0.94 {
+                parts.append("Taking it down a notch.")
+            }
+        }
+        if t.year > 0, t.year < 2008, Int.random(in: 0..<4) == 0 { parts.append("A little throwback, from \(t.year).") }
+        return parts.joined(separator: " ")
+    }
+}
+
+// MARK: - turning words into a voice
+
+enum VoiceMaker {
+    private static let dir: URL = {
+        let d = FileManager.caches.appendingPathComponent("Player/voice", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+
+    /// a sound file of the line in the chosen voice (cached), or nil (then the iPhone voice reads it)
+    static func audio(for text: String, engine: VoiceEngine) async -> URL? {
+        guard let keyName = engine.keyName, let key = Keychain.get(keyName) else { return nil }
+        let s = Settings.shared
+        let voice: String
+        switch engine {
+        case .elevenLabs: voice = s.elevenVoiceId
+        default: voice = s.cloudVoice
+        }
+        let tag = SHA256.hash(data: Data("\(engine.rawValue)|\(voice)|\(text)".utf8)).map { String(format: "%02x", $0) }.joined()
+        let ext = engine == .openRouter ? "wav" : "mp3"
+        let url = dir.appendingPathComponent("\(tag).\(ext)")
+        if FileManager.default.fileExists(atPath: url.path) { return url }
+        let data: Data?
+        switch engine {
+        case .openAI: data = await openAI(text, voice: voice, key: key)
+        case .elevenLabs: data = await eleven(text, voice: voice, key: key)
+        case .openRouter: data = await openRouter(text, voice: voice, key: key)
+        case .system: data = nil
+        }
+        guard let data, data.count > 1000 else { return nil }
+        try? data.write(to: url, options: .atomic)
+        prune()
+        return url
     }
 
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        DispatchQueue.main.async { [weak self] in self?.onTalking?(false) }
+    private static let direction = """
+    Voice: a warm, charismatic radio DJ talking to one friend. Relaxed and confident, a little smile in the voice. \
+    Natural pacing with tiny pauses at commas, conversational, not announcer-y, not over the top.
+    """
+
+    private static func post(_ url: String, headers: [String: String], body: [String: Any], timeout: TimeInterval = 20) -> URLRequest {
+        var r = URLRequest(url: URL(string: url)!, timeoutInterval: timeout)
+        r.httpMethod = "POST"
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        for (k, v) in headers { r.setValue(v, forHTTPHeaderField: k) }
+        r.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        return r
     }
 
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        DispatchQueue.main.async { [weak self] in self?.onTalking?(false) }
+    private static func ok(_ r: URLRequest) async -> Data? {
+        guard let res = try? await URLSession.shared.data(for: r), (res.1 as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return res.0
+    }
+
+    static func openAI(_ text: String, voice: String, key: String) async -> Data? {
+        await ok(post("https://api.openai.com/v1/audio/speech", headers: ["Authorization": "Bearer \(key)"],
+                      body: ["model": "gpt-4o-mini-tts", "voice": voice, "input": text, "instructions": direction,
+                             "response_format": "mp3"]))
+    }
+
+    static func eleven(_ text: String, voice: String, key: String) async -> Data? {
+        let id = voice.isEmpty ? "21m00Tcm4TlvDq8ikWAM" : voice
+        return await ok(post("https://api.elevenlabs.io/v1/text-to-speech/\(id)?output_format=mp3_44100_128",
+                             headers: ["xi-api-key": key],
+                             body: ["text": text, "model_id": "eleven_multilingual_v2",
+                                    "voice_settings": ["stability": 0.35, "similarity_boost": 0.8, "style": 0.4,
+                                                       "use_speaker_boost": true]]))
+    }
+
+    /// ElevenLabs voices on your account (id, name)
+    static func elevenVoices() async -> [VoiceOption] {
+        guard let key = Keychain.get("elevenlabs") else { return [] }
+        var r = URLRequest(url: URL(string: "https://api.elevenlabs.io/v1/voices")!, timeoutInterval: 15)
+        r.setValue(key, forHTTPHeaderField: "xi-api-key")
+        guard let d = await ok(r), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [] }
+        return (j["voices"] as? [[String: Any]] ?? []).compactMap { v in
+            guard let id = v["voice_id"] as? String, let name = v["name"] as? String else { return nil }
+            return VoiceOption(id: id, name: name)
+        }
+    }
+
+    /// OpenRouter's audio models answer with speech (streamed 16-bit PCM, 24 kHz). Experimental:
+    /// if nothing comes back the iPhone voice reads the line instead.
+    static func openRouter(_ text: String, voice: String, key: String) async -> Data? {
+        var r = post("https://openrouter.ai/api/v1/chat/completions",
+                     headers: ["Authorization": "Bearer \(key)", "HTTP-Referer": DJWriter.referer, "X-Title": "Player"],
+                     body: ["model": "openai/gpt-4o-audio-preview",
+                            "modalities": ["text", "audio"],
+                            "audio": ["voice": voice, "format": "pcm16"],
+                            "stream": true,
+                            "messages": [["role": "system", "content": direction + " Read the user's text aloud exactly as written. Say nothing else."],
+                                         ["role": "user", "content": text]]],
+                     timeout: 30)
+        r.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        guard let res = try? await URLSession.shared.bytes(for: r),
+              (res.1 as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        let bytes = res.0
+        var pcm = Data()
+        do {
+            for try await line in bytes.lines {
+                guard line.hasPrefix("data:") else { continue }
+                let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if payload == "[DONE]" { break }
+                guard let j = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any],
+                      let delta = (j["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any],
+                      let a = delta["audio"] as? [String: Any], let b64 = a["data"] as? String,
+                      let chunk = Data(base64Encoded: b64) else { continue }
+                pcm.append(chunk)
+            }
+        } catch { return nil }
+        guard pcm.count > 4800 else { return nil }
+        return wav(pcm, rate: 24000)
+    }
+
+    private static func wav(_ pcm: Data, rate: UInt32) -> Data {
+        var d = Data()
+        func u32(_ v: UInt32) { var x = v.littleEndian; d.append(Data(bytes: &x, count: 4)) }
+        func u16(_ v: UInt16) { var x = v.littleEndian; d.append(Data(bytes: &x, count: 2)) }
+        d.append(contentsOf: Array("RIFF".utf8)); u32(UInt32(36 + pcm.count)); d.append(contentsOf: Array("WAVE".utf8))
+        d.append(contentsOf: Array("fmt ".utf8)); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
+        d.append(contentsOf: Array("data".utf8)); u32(UInt32(pcm.count)); d.append(pcm)
+        return d
+    }
+
+    /// keep the voice cache small (newest 300 lines)
+    private static func prune() {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]),
+              files.count > 300 else { return }
+        let sorted = files.sorted {
+            let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return a > b
+        }
+        for f in sorted.dropFirst(300) { try? fm.removeItem(at: f) }
     }
 }

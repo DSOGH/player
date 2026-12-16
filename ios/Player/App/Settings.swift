@@ -95,6 +95,24 @@ final class Settings: ObservableObject {
     @Published var reportPlays: Bool { didSet { d.set(reportPlays, forKey: "reportPlays") } }
     @Published var cacheLimitGB: Double { didSet { d.set(cacheLimitGB, forKey: "cacheLimitGB") } }
     @Published var beatPulse: Bool { didSet { d.set(beatPulse, forKey: "beatPulse") } }
+    /// time-stretch instead of turntable-style speed when beat-matching (keeps the key, costs some quality)
+    @Published var keyLock: Bool { didSet { d.set(keyLock, forKey: "keyLock"); onSound?() } }
+    /// foldables / big screens: library and player side by side
+    @Published var splitLayout: Bool { didSet { d.set(splitLayout, forKey: "splitLayout") } }
+    @Published var splitSwap: Bool { didSet { d.set(splitSwap, forKey: "splitSwap") } }
+    @Published var splitGap: Double { didSet { d.set(splitGap, forKey: "splitGap") } }
+    @Published var carModeAuto: Bool { didSet { d.set(carModeAuto, forKey: "carModeAuto") } }
+    @Published var shareNowPlaying: Bool { didSet { d.set(shareNowPlaying, forKey: "shareNowPlaying") } }
+    @Published var friendRelay: String { didSet { d.set(friendRelay, forKey: "friendRelay") } }
+    @Published var cloudSync: Bool { didSet { d.set(cloudSync, forKey: "cloudSync") } }
+    /// the DJ's voice: the iPhone's own, or a realistic one from a service you have a key for
+    @Published var voiceEngine: VoiceEngine { didSet { d.set(voiceEngine.rawValue, forKey: "voiceEngine") } }
+    /// an AI (OpenRouter) writes what the DJ says
+    @Published var aiWriter: Bool { didSet { d.set(aiWriter, forKey: "aiWriter") } }
+    @Published var writerModel: String { didSet { d.set(writerModel, forKey: "writerModel") } }
+    @Published var systemVoiceId: String? { didSet { d.set(systemVoiceId, forKey: "systemVoiceId") } }
+    @Published var cloudVoice: String { didSet { d.set(cloudVoice, forKey: "cloudVoice") } }
+    @Published var elevenVoiceId: String { didSet { d.set(elevenVoiceId, forKey: "elevenVoiceId") } }
 
     /// called when anything that affects the next mix changes (the player re-plans)
     var onMixSettings: (() -> Void)?
@@ -106,9 +124,12 @@ final class Settings: ObservableObject {
     private init() {
         d.register(defaults: [
             "transition": "dj", "djStyle": "auto", "crossfadeSeconds": 6.0, "beatMatch": true,
-            "maxTempoChange": 8.0, "skipSilence": true, "gaplessAlbums": true, "voice": "off",
+            "maxTempoChange": 6.0, "skipSilence": true, "gaplessAlbums": true, "voice": "off",
             "voiceDuck": 0.3, "leveling": true, "eqOn": false, "autoplay": true, "reportPlays": true,
-            "cacheLimitGB": 2.0, "beatPulse": true,
+            "cacheLimitGB": 2.0, "beatPulse": true, "keyLock": false, "splitLayout": true, "splitSwap": false,
+            "splitGap": 0.0, "carModeAuto": true, "shareNowPlaying": false, "friendRelay": "https://ntfy.sh",
+            "cloudSync": true, "voiceEngine": "system", "aiWriter": true, "writerModel": "openai/gpt-4o-mini",
+            "cloudVoice": "ash", "elevenVoiceId": "21m00Tcm4TlvDq8ikWAM",
         ])
         transition = TransitionMode(rawValue: d.string(forKey: "transition") ?? "") ?? .dj
         djStyle = DJStyle(rawValue: d.string(forKey: "djStyle") ?? "") ?? .auto
@@ -127,5 +148,24 @@ final class Settings: ObservableObject {
         reportPlays = d.bool(forKey: "reportPlays")
         cacheLimitGB = d.double(forKey: "cacheLimitGB")
         beatPulse = d.bool(forKey: "beatPulse")
+        keyLock = d.bool(forKey: "keyLock")
+        splitLayout = d.bool(forKey: "splitLayout")
+        splitSwap = d.bool(forKey: "splitSwap")
+        splitGap = d.double(forKey: "splitGap")
+        carModeAuto = d.bool(forKey: "carModeAuto")
+        shareNowPlaying = d.bool(forKey: "shareNowPlaying")
+        friendRelay = d.string(forKey: "friendRelay") ?? "https://ntfy.sh"
+        cloudSync = d.bool(forKey: "cloudSync")
+        voiceEngine = VoiceEngine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system
+        aiWriter = d.bool(forKey: "aiWriter")
+        writerModel = d.string(forKey: "writerModel") ?? "openai/gpt-4o-mini"
+        systemVoiceId = d.string(forKey: "systemVoiceId")
+        cloudVoice = d.string(forKey: "cloudVoice") ?? "ash"
+        elevenVoiceId = d.string(forKey: "elevenVoiceId") ?? "21m00Tcm4TlvDq8ikWAM"
+    }
+
+    var relayBase: String {
+        let r = friendRelay.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (r.isEmpty ? "https://ntfy.sh" : r).replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
     }
 }

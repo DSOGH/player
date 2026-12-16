@@ -50,7 +50,9 @@ struct Analysis: Codable, Hashable {
     var songEnergy: Double { meanEnergy(leadIn, musicEnd) ?? -20 }
 
     /// volume leveling, aiming every song at the same loudness
-    var gainDB: Double { clamp(-13 - loudness, -12, 8) }
+    /// (a touch under streaming loudness, and never boosted much: boosting quiet songs into the limiter
+    /// is what makes a mix sound crunchy)
+    var gainDB: Double { clamp(-14 - loudness, -12, 5) }
 
     var bpmText: String? { bpm.map { String(format: "%.0f BPM", $0) } }
 }
