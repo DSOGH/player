@@ -19,6 +19,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check the round friend code
+        continue-on-error: true
+        run: |
+          swiftc -O ios/Player/Profiles/RingCode.swift ios/Tests/RingCodeCheck/main.swift -o ringcheck
+          ./ringcheck
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
