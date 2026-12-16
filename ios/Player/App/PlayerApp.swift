@@ -39,6 +39,7 @@ struct PlayerApp: App {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, UIApplicationDelegate {
     /// a normal phone stays upright (except in Car mode); an unfolded / big screen turns any way
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
