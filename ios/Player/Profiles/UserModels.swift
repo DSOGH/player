@@ -64,6 +64,8 @@ struct ProfileData: Codable {
     var pulledAt: Double = 0                 // the cloud copy we last merged
     var pushedAt: Double = 0
     var seeded = false                       // Liked Songs filled from Plex ratings once
+    var plays: [Play] = []                   // every song started, oldest first (for Replay and "On repeat")
+    var hidden: [String] = []                // Plex rating keys the DJ and radio leave out
 
     init() {}
 
@@ -79,7 +81,15 @@ struct ProfileData: Codable {
         pulledAt = (try? c.decodeIfPresent(Double.self, forKey: .pulledAt)) ?? 0
         pushedAt = (try? c.decodeIfPresent(Double.self, forKey: .pushedAt)) ?? 0
         seeded = (try? c.decodeIfPresent(Bool.self, forKey: .seeded)) ?? false
+        plays = (try? c.decodeIfPresent([Play].self, forKey: .plays)) ?? []
+        hidden = (try? c.decodeIfPresent([String].self, forKey: .hidden)) ?? []
     }
+}
+
+/// one song started: its Plex rating key and when (seconds since 1970)
+struct Play: Codable, Hashable {
+    var k: String
+    var t: Double
 }
 
 // MARK: - friends

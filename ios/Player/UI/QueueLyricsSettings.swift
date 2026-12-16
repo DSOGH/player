@@ -28,25 +28,57 @@ struct QueuePanel: View {
                 HStack { ProgressView(); Text(d).font(.footnote).foregroundStyle(Theme.text2) }.padding(.bottom, 6)
             }
             List {
-                ForEach(Array(player.upNext.enumerated()), id: \.offset) { i, t in
-                    Button { player.jump(toUpNext: i) } label: { TrackRow(track: t) }
-                        .buttonStyle(.plain)
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                let up = player.upNext
+                let q = min(player.queuedCount, up.count)
+                if q > 0 {
+                    Section {
+                        ForEach(Array(up.prefix(q).enumerated()), id: \.offset) { i, t in
+                            row(t, i)
+                        }
+                        .onDelete { player.removeUpNext(at: $0) }
+                        .onMove { player.moveUpNext(from: $0, to: min($1, q)) }
+                    } header: {
+                        HStack {
+                            Text("Next in queue").font(.subheadline.bold()).foregroundStyle(.white)
+                            Spacer()
+                            Button("Clear queue") { withAnimation { player.clearQueued() } }
+                                .font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
+                        }
+                        .textCase(nil)
+                    }
                 }
-                .onDelete { player.removeUpNext(at: $0) }
-                .onMove { player.moveUpNext(from: $0, to: $1) }
-                if player.upNext.isEmpty {
-                    Text("Nothing queued. The DJ keeps similar music going.").font(.footnote).foregroundStyle(Theme.text2)
-                        .listRowBackground(Color.clear)
-                } else if editing {
-                    Button("Clear up next", role: .destructive) { player.clearUpNext() }.listRowBackground(Color.clear)
+                Section {
+                    ForEach(Array(up.dropFirst(q).enumerated()), id: \.offset) { i, t in
+                        row(t, i + q)
+                    }
+                    .onDelete { player.removeUpNext(at: IndexSet($0.map { $0 + q })) }
+                    .onMove { from, to in player.moveUpNext(from: IndexSet(from.map { $0 + q }), to: to + q) }
+                    if up.isEmpty {
+                        Text("Nothing queued. The DJ keeps similar music going.").font(.footnote).foregroundStyle(Theme.text2)
+                            .listRowBackground(Color.clear)
+                    } else if editing {
+                        Button("Clear up next", role: .destructive) { player.clearUpNext() }.listRowBackground(Color.clear)
+                    }
+                } header: {
+                    if q > 0, up.count > q {
+                        Text(player.playingFrom.isEmpty ? "Next up" : "Next from: \(player.playingFrom)")
+                            .font(.subheadline.bold()).foregroundStyle(.white).textCase(nil).lineLimit(1)
+                    }
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .environment(\.editMode, .constant(editing ? .active : .inactive))
         }
+    }
+}
+
+extension QueuePanel {
+    fileprivate func row(_ t: Track, _ i: Int) -> some View {
+        Button { player.jump(toUpNext: i) } label: { TrackRow(track: t) }
+            .buttonStyle(.plain)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
     }
 }
 
@@ -260,6 +292,15 @@ struct SettingsView: View {
                 Text("Profile")
             } footer: {
                 Text("Likes, your playlists and friends are kept in a playlist called “Player sync” on your Plex server, the same place the Player website keeps them — so you can sign in to your profile on your PC too.")
+            }
+
+            if !library.user.hidden.isEmpty {
+                Section {
+                    LabeledContent("Hidden from the DJ", value: "\(library.user.hidden.count) songs")
+                    Button("Let the DJ play them again") { library.unhideAll() }
+                } footer: {
+                    Text("Long-press any song › Hide from DJ & radio. You can still play hidden songs yourself.")
+                }
             }
 
             Section {

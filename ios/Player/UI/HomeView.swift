@@ -15,6 +15,7 @@ enum Route: Hashable {
     case userPlaylist(String)
     case friends
     case chat(String)
+    case replay
 }
 
 extension View {
@@ -36,6 +37,7 @@ extension View {
             case .userPlaylist(let id): UserPlaylistView(id: id)
             case .friends: FriendsView()
             case .chat(let id): ChatView(friendId: id)
+            case .replay: ReplayView()
             }
             }
             .miniBar()
@@ -76,6 +78,8 @@ struct HomeView: View {
                 QuickGrid()
                     .padding(.horizontal)
                 DJCard()
+                    .padding(.horizontal)
+                ReplayBanner()
                     .padding(.horizontal)
 
                 if !library.recentAlbums.isEmpty {

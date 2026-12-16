@@ -235,8 +235,81 @@ final class LibraryStore: ObservableObject {
             u.history.removeAll { $0 == t.id }
             u.history.insert(t.id, at: 0)
             if u.history.count > 300 { u.history.removeLast(u.history.count - 300) }
+            u.plays.append(Play(k: t.id, t: Date().timeIntervalSince1970))
+            if u.plays.count > 8000 { u.plays.removeFirst(u.plays.count - 8000) }
         }
     }
+
+    // MARK: Replay (your listening, like Apple Music Replay / Spotify Wrapped)
+
+    struct CountedTrack: Identifiable {
+        let track: Track
+        let count: Int
+        var id: String { track.id }
+    }
+
+    struct CountedArtist: Identifiable {
+        let name: String
+        let artist: Artist?
+        let thumb: String?
+        let count: Int
+        var id: String { name }
+    }
+
+    struct Replay {
+        var minutes = 0
+        var plays = 0
+        var songs: [CountedTrack] = []
+        var artists: [CountedArtist] = []
+        var albums: Int = 0
+    }
+
+    /// what you listened to since a time (nil = everything this phone remembers)
+    func replay(since: Date?) -> Replay {
+        let from = since?.timeIntervalSince1970 ?? 0
+        var counts: [String: Int] = [:]
+        var r = Replay()
+        var seconds = 0.0
+        for p in user.plays where p.t >= from {
+            guard let t = trackById[p.k] else { continue }
+            counts[p.k, default: 0] += 1
+            seconds += t.duration
+            r.plays += 1
+        }
+        r.minutes = Int(seconds / 60)
+        r.songs = counts.compactMap { k, n in trackById[k].map { CountedTrack(track: $0, count: n) } }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.track.title < $1.track.title }
+        var byArtist: [String: (Int, Track)] = [:]
+        var albums = Set<String>()
+        for c in r.songs {
+            let name = c.track.albumArtist.isEmpty ? c.track.artist : c.track.albumArtist
+            let old = byArtist[name]
+            byArtist[name] = ((old?.0 ?? 0) + c.count, old?.1 ?? c.track)
+            albums.insert(c.track.albumKey)
+        }
+        r.albums = albums.count
+        r.artists = byArtist.map { (name, v) -> CountedArtist in
+            let a = artist(of: v.1)
+            return CountedArtist(name: name, artist: a, thumb: a.thumb ?? v.1.thumb, count: v.0)
+        }
+        .sorted { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }
+        return r
+    }
+
+    func playCount(_ t: Track) -> Int { user.plays.reduce(0) { $0 + ($1.k == t.id ? 1 : 0) } }
+    func lastPlayed(_ t: Track) -> Date? { user.plays.last { $0.k == t.id }.map { Date(timeIntervalSince1970: $0.t) } }
+
+    // MARK: hidden from the DJ
+
+    func isHidden(_ t: Track) -> Bool { user.hidden.contains(t.id) }
+
+    func toggleHidden(_ t: Track) {
+        updateUser(sync: false) { u in
+            if let i = u.hidden.firstIndex(of: t.id) { u.hidden.remove(at: i) } else { u.hidden.append(t.id) }
+        }
+    }
+
+    func unhideAll() { updateUser(sync: false) { $0.hidden = [] } }
 
     // MARK: profile playlists
 
@@ -298,9 +371,11 @@ final class LibraryStore: ObservableObject {
         return out
     }
 
+    /// songs you've played most in the last month (at least twice)
     var onRepeat: [Track] {
+        let since = Date().timeIntervalSince1970 - 30 * 86400
         var counts: [String: Int] = [:]
-        for id in history.prefix(200) { counts[id, default: 0] += 1 }
+        for p in user.plays.suffix(3000) where p.t >= since { counts[p.k, default: 0] += 1 }
         return counts.filter { $0.value >= 2 }.sorted { $0.value > $1.value }.compactMap { trackById[$0.key] }.prefix(30).map { $0 }
     }
 
@@ -330,6 +405,7 @@ final class LibraryStore: ObservableObject {
 
     /// Songs to keep the music going after the queue ends ("radio")
     func radio(seed: Track, exclude: Set<String>, count: Int = 30) -> [Track] {
+        let exclude = exclude.union(user.hidden)
         var pool: [Track] = []
         let sameArtist = (tracksByArtist[seed.artistKey] ?? []).filter { !exclude.contains($0.id) }.shuffled().prefix(4)
         pool += sameArtist

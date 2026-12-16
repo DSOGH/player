@@ -150,6 +150,16 @@ struct TrackMenu: View {
         }
         Button { AppModel.shared.addToPlaylist = TrackList([track]) } label: { Label("Add to playlist", systemImage: "text.badge.plus") }
         Button { AppModel.shared.sendSong = track } label: { Label("Send to a friend", systemImage: "paperplane") }
+        Button { AppModel.shared.open(.album(library.album(of: track))) } label: { Label("Go to album", systemImage: "opticaldisc") }
+        Button { AppModel.shared.open(.artist(library.artist(of: track))) } label: { Label("Go to artist", systemImage: "music.mic") }
+        Button { AppModel.shared.songInfo = track } label: { Label("Song details", systemImage: "info.circle") }
+        Button {
+            let was = library.isHidden(track)
+            library.toggleHidden(track)
+            AppModel.shared.showToast(was ? "Back in the DJ and radio" : "The DJ won’t pick this one")
+        } label: {
+            library.isHidden(track) ? Label("Let the DJ play this", systemImage: "eye") : Label("Hide from DJ & radio", systemImage: "eye.slash")
+        }
     }
 }
 

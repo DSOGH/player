@@ -190,6 +190,9 @@ struct MainView: View {
         .sheet(item: Binding(get: { player.showNowPlaying ? nil : app.sendSong }, set: { app.sendSong = $0 })) { t in
             SendToFriendSheet(track: t)
         }
+        .sheet(item: Binding(get: { player.showNowPlaying ? nil : app.songInfo }, set: { app.songInfo = $0 })) { t in
+            SongInfoSheet(track: t).presentationDetents([.medium, .large])
+        }
         .fullScreenCover(isPresented: $app.carMode) { CarModeView() }
         .alert("Couldn’t play", isPresented: Binding(get: { player.errorText != nil }, set: { if !$0 { player.errorText = nil } })) {
             Button("OK", role: .cancel) {}

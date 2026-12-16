@@ -20,6 +20,8 @@ final class AppModel: ObservableObject {
     @Published var showSettings = false
     @Published var addToPlaylist: TrackList?
     @Published var sendSong: Track?
+    /// "Song details" for this song
+    @Published var songInfo: Track?
     @Published var carMode = false
     /// a friend code that arrived as a link (player://friend/… or a scanned QR)
     @Published var incomingFriendCode: String?

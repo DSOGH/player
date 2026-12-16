@@ -13,6 +13,7 @@ struct NowPlayingView: View {
     @State private var dragY: CGFloat = 0
     @State private var swipeX: CGFloat = 0
     @State private var bgImage: UIImage?
+    @State private var burst = false
     @Namespace private var ns
 
     /// lyrics and the queue open inside the player (the artwork shrinks to a header)
@@ -93,6 +94,9 @@ struct NowPlayingView: View {
         .sheet(item: Binding(get: { embedded ? nil : app.sendSong }, set: { app.sendSong = $0 })) { t in
             SendToFriendSheet(track: t)
         }
+        .sheet(item: Binding(get: { embedded ? nil : app.songInfo }, set: { app.songInfo = $0 })) { t in
+            SongInfoSheet(track: t).presentationDetents([.medium, .large])
+        }
         .task(id: player.current?.thumb) {
             guard let thumb = player.current?.thumb, let ep = AppModel.shared.endpoint else { return }
             let img = await ImageCache.shared.image(thumb, size: 600, ep: ep)
@@ -161,6 +165,7 @@ struct NowPlayingView: View {
                     Button { app.sendSong = t } label: { Label("Send to a friend", systemImage: "paperplane") }
                     Button { openAlbum() } label: { Label("Go to album", systemImage: "opticaldisc") }
                     Button { openArtist() } label: { Label("Go to artist", systemImage: "music.mic") }
+                    Button { app.songInfo = t } label: { Label("Song details", systemImage: "info.circle") }
                 }
                 Button { booth = true } label: { Label("DJ Booth", systemImage: "slider.vertical.3") }
                 Button { app.carMode = true } label: { Label("Car mode", systemImage: "car.fill") }
@@ -203,7 +208,17 @@ struct NowPlayingView: View {
                         ProgressView().padding(10).background(.ultraThinMaterial, in: Capsule()).padding(12)
                     }
                 }
+                .overlay {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: width * 0.3))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.45), radius: 16)
+                        .scaleEffect(burst ? 1 : 0.3)
+                        .opacity(burst ? 0.95 : 0)
+                        .allowsHitTesting(false)
+                }
         }
+        .onTapGesture(count: 2) { doubleTapLike() }
         .gesture(
             DragGesture(minimumDistance: 20)
                 .onChanged { v in if abs(v.translation.width) > abs(v.translation.height) { swipeX = v.translation.width * 0.6 } }
@@ -247,6 +262,17 @@ struct NowPlayingView: View {
             likeButton.font(.title2)
         }
         .foregroundStyle(.white)
+    }
+
+    /// double-tap the artwork: like it, with a heart
+    private func doubleTapLike() {
+        guard let t = player.current else { return }
+        if !library.isLiked(t) { library.toggleLike(t) }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { burst = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+            withAnimation(.easeOut(duration: 0.3)) { burst = false }
+        }
     }
 
     private func openArtist() {

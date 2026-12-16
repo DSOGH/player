@@ -7,7 +7,13 @@ import SwiftUI
 @MainActor
 final class PlayerController: ObservableObject {
     @Published private(set) var queue: [Track] = []
-    @Published private(set) var index = 0
+    @Published private(set) var index = 0 {
+        // moving on past your queued songs (or wrapping round) ends "Next in queue"
+        didSet { if index + 1 >= queuedEnd || index < oldValue - 1 { queuedEnd = 0 } }
+    }
+    /// Songs you add play before the rest, in the order you added them (like Spotify's "Next in queue"):
+    /// they sit right after the current song, up to here (not included)
+    @Published private(set) var queuedEnd = 0
     @Published private(set) var playingFrom = ""
     @Published private(set) var isPlaying = false
     @Published private(set) var isLoading = false
@@ -34,6 +40,8 @@ final class PlayerController: ObservableObject {
     var plan: MixPlan? { plans.indices.contains(planIndex) ? plans[planIndex] : nil }
     var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
     var upNext: [Track] { index + 1 < queue.count ? Array(queue[(index + 1)...]) : [] }
+    /// how many of `upNext` are songs you queued
+    var queuedCount: Int { max(0, min(queuedEnd, queue.count) - (index + 1)) }
     var nextIndex: Int? {
         guard !queue.isEmpty else { return nil }
         if repeatMode == .one { return index }
@@ -112,6 +120,7 @@ final class PlayerController: ObservableObject {
             s = 0
         }
         queue = list
+        queuedEnd = 0
         index = s
         playingFrom = from
         mixCount = 0
@@ -123,19 +132,27 @@ final class PlayerController: ObservableObject {
 
     /// Shuffle the songs, then let the DJ put them in a mixable order (tempo, key, energy)
     func playDJSet(_ tracks: [Track], from: String) {
-        play(Array(tracks.shuffled().prefix(300)), from: from)
+        // songs you hid from the DJ stay out
+        let allowed = tracks.filter { !library.isHidden($0) }
+        play(Array((allowed.isEmpty ? tracks : allowed).shuffled().prefix(300)), from: from)
         Task { await djOrderQueue() }
     }
 
+    /// straight after this song, ahead of everything else
     func playNext(_ tracks: [Track]) {
         guard !queue.isEmpty else { play(tracks); return }
+        let end = max(min(queuedEnd, queue.count), index + 1)
         queue.insert(contentsOf: tracks, at: index + 1)
+        queuedEnd = end + tracks.count
         queueChanged()
     }
 
+    /// after the songs you've already queued, before the rest of the album / playlist / DJ set
     func addToQueue(_ tracks: [Track]) {
         guard !queue.isEmpty else { play(tracks); return }
-        queue.append(contentsOf: tracks)
+        let at = max(min(queuedEnd, queue.count), index + 1)
+        queue.insert(contentsOf: tracks, at: at)
+        queuedEnd = at + tracks.count
         queueChanged()
     }
 
@@ -155,7 +172,10 @@ final class PlayerController: ObservableObject {
     func removeUpNext(at offsets: IndexSet) {
         guard activeMix == nil else { return }
         let absolute = IndexSet(offsets.map { $0 + index + 1 })
-        for i in absolute.sorted(by: >) where queue.indices.contains(i) { queue.remove(at: i) }
+        for i in absolute.sorted(by: >) where queue.indices.contains(i) {
+            queue.remove(at: i)
+            if i < queuedEnd { queuedEnd -= 1 }
+        }
         queueChanged()
     }
 
@@ -169,13 +189,24 @@ final class PlayerController: ObservableObject {
 
     func shuffleUpNext() {
         guard activeMix == nil else { return }
-        queue = Array(queue.prefix(index + 1)) + upNext.shuffled()
+        // your queued songs stay first, in order
+        let q = queuedCount
+        queue = Array(queue.prefix(index + 1 + q)) + upNext.dropFirst(q).shuffled()
         queueChanged()
     }
 
     func clearUpNext() {
         guard activeMix == nil else { return }
         queue = Array(queue.prefix(index + 1))
+        queuedEnd = 0
+        queueChanged()
+    }
+
+    /// drop just the songs you queued
+    func clearQueued() {
+        guard activeMix == nil, queuedCount > 0 else { return }
+        queue.removeSubrange((index + 1)..<(index + 1 + queuedCount))
+        queuedEnd = 0
         queueChanged()
     }
 
@@ -369,9 +400,15 @@ final class PlayerController: ObservableObject {
             if abs(expected - position) > 1.0 || abs(duration - told.dur) > 0.5 { updateNowPlaying() }
         }
 
-        if let s = sleepAt, Date() >= s {
-            sleepAt = nil
-            pause()
+        if let s = sleepAt {
+            let left = s.timeIntervalSinceNow
+            if left <= 0 {
+                sleepAt = nil
+                pause()
+            } else if left < 30, isPlaying {
+                // drift off gently instead of stopping dead
+                engine.volume = Float(max(0.02, left / 30))
+            }
         }
         let now = Date().timeIntervalSince1970
         if settings.reportPlays, let ep, let t = current {
@@ -629,6 +666,7 @@ final class PlayerController: ObservableObject {
 
     func setSleep(minutes: Int?) {
         sleepAfterSong = false
+        if sleepAt != nil, isPlaying { engine.volume = 1 }    // in case it was already fading out
         sleepAt = minutes.map { Date().addingTimeInterval(Double($0) * 60) }
     }
 
@@ -643,7 +681,7 @@ final class PlayerController: ObservableObject {
     func djOrderQueue() async {
         guard let ep, djOrdering == nil else { return }
         let start = index
-        let upcoming = Array(queue.dropFirst(index + 1).prefix(40))
+        let upcoming = Array(queue.dropFirst(index + 1 + queuedCount).prefix(40))
         guard upcoming.count > 1 else { return }
         djOrdering = "Listening to the songs…"
         var analyses: [String: Analysis] = [:]
@@ -666,11 +704,12 @@ final class PlayerController: ObservableObject {
         let base = index
         guard base == start || base == start + 1 else { return }
         let ids = Set(upcoming.map(\.id))
-        let rest = queue.dropFirst(base + 1).filter { ids.contains($0.id) }
+        let keep = base + 1 + queuedCount
+        let rest = queue.dropFirst(keep).filter { ids.contains($0.id) }
         guard rest.count >= 2, activeMix == nil else { return }
-        let others = queue.dropFirst(base + 1).filter { !ids.contains($0.id) }
-        let ordered = DJSet.order(Array(rest), analyses: analyses, after: deck.analysis)
-        queue = Array(queue.prefix(base + 1)) + ordered + others
+        let others = queue.dropFirst(keep).filter { !ids.contains($0.id) }
+        let ordered = DJSet.order(Array(rest), analyses: analyses, after: queue.prefix(keep).last.flatMap { analyses[$0.id] } ?? deck.analysis)
+        queue = Array(queue.prefix(keep)) + ordered + others
         queueChanged()
     }
 
@@ -832,11 +871,13 @@ final class PlayerController: ObservableObject {
         var index: Int
         var position: Double
         var from: String
+        var queued: Int?
     }
 
     private func saveQueue() {
         guard !queue.isEmpty else { return }
-        let s = SavedQueue(queue: Array(queue.prefix(1000)), index: min(index, 999), position: position, from: playingFrom)
+        let s = SavedQueue(queue: Array(queue.prefix(1000)), index: min(index, 999), position: position, from: playingFrom,
+                           queued: queuedEnd)
         let url = queueURL
         Task.detached(priority: .utility) {
             if let d = try? JSONEncoder().encode(s) { try? d.write(to: url, options: .atomic) }
@@ -847,7 +888,9 @@ final class PlayerController: ObservableObject {
         guard let d = try? Data(contentsOf: queueURL), let s = try? JSONDecoder().decode(SavedQueue.self, from: d),
               s.queue.indices.contains(s.index) else { return }
         queue = s.queue
+        queuedEnd = 0
         index = s.index
+        queuedEnd = min(s.queued ?? 0, s.queue.count)
         position = s.position
         duration = s.queue[s.index].duration
         playingFrom = s.from
