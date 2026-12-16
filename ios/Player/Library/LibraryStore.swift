@@ -305,6 +305,21 @@ final class LibraryStore: ObservableObject {
     }
 
     func tracks(in album: Album) -> [Track] { tracksByAlbum[album.id] ?? [] }
+
+    /// the album a song is on (made up from the song if the library doesn't list it)
+    func album(of t: Track) -> Album {
+        if let a = albums.first(where: { $0.id == t.albumKey }) { return a }
+        return Album(id: t.albumKey, title: t.album, artist: t.albumArtist.isEmpty ? t.artist : t.albumArtist,
+                     artistKey: t.artistKey, year: t.year, thumb: t.thumb, addedAt: t.addedAt, genre: t.genre)
+    }
+
+    /// the artist of a song
+    func artist(of t: Track) -> Artist {
+        if let a = artistById[t.artistKey] { return a }
+        let name = t.albumArtist.isEmpty ? t.artist : t.albumArtist
+        if let a = artists.first(where: { $0.title.caseInsensitiveCompare(name) == .orderedSame }) { return a }
+        return Artist(id: t.artistKey, title: name, thumb: nil)
+    }
     func albums(by artist: Artist) -> [Album] { albumsByArtist[artist.id] ?? [] }
     func tracks(by artist: Artist) -> [Track] {
         (tracksByArtist[artist.id] ?? []).sorted { ($0.year, $0.album, $0.disc, $0.index) > ($1.year, $1.album, $1.disc, $1.index) }

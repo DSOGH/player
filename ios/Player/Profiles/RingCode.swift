@@ -316,7 +316,7 @@ enum RingCode {
         let lo = level(0.05), hi = level(0.995)
         guard hi - lo >= 40 else { return nil }
         let T = (lo + hi) / 2
-        let minF = Double.pi * pow(disc * 0.55 * gr / Double(st), 2)
+        let minF = Double.pi * pow(disc * 0.45 * gr / Double(st), 2)
         let maxF = Double.pi * pow(disc * 1.6 * gr / Double(st), 2)
         var seen = [Bool](repeating: false, count: sw * sh)
         var rowMin = [Int](repeating: Int.max, count: sh), rowMax = [Int](repeating: -1, count: sh)

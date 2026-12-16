@@ -9,6 +9,8 @@ struct LocalProfile: Codable, Identifiable, Hashable {
     var color: Int
     var pin: String            // sha256("player-pin:" + pin), hex — empty for no PIN
     var created: Double
+    /// a small JPEG (base64) that friends and your other devices see; the sharp copy stays on this phone
+    var photo: String?
 
     var hasPin: Bool { !pin.isEmpty }
     var initial: String { String(name.trimmingCharacters(in: .whitespaces).prefix(1)).uppercased() }
@@ -109,6 +111,8 @@ struct Friend: Codable, Identifiable, Hashable {
     var unread: Int?
     var np: NowPlayingStatus?
     var npAt: Double?
+    /// their profile photo (small JPEG, base64), sent with their name
+    var photo: String?
 
     var shownName: String { (nick?.isEmpty == false ? nick : nil) ?? (name.isEmpty ? "Friend" : name) }
     var tint: Color { Color(hex: color ?? FriendColors.forId(id)) }

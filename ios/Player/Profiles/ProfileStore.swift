@@ -96,6 +96,7 @@ struct RemoteProfile: Identifiable, Hashable {
     let pin: String
     let at: Double
     let device: String
+    var photo: String?
     var id: String { cid }
     var gradient: [Color] { ProfileColors.gradient(color) }
     var initial: String { String(name.prefix(1)).uppercased() }
@@ -159,6 +160,8 @@ final class ProfileStore: ObservableObject {
         library.loadUser(p.id)
         library.seedLikesFromPlex()
         friends.load(profileId: p.id)
+        friends.setPhoto(p.photo, announce: false)
+        friends.refreshProfileIfStale()
         AppModel.shared.player.voice.listenerName = p.name.split(separator: " ").first.map(String.init)
         Task { await sync() }
     }
@@ -195,7 +198,7 @@ final class ProfileStore: ObservableObject {
     func adopt(_ r: RemoteProfile) {
         if let p = profiles.first(where: { $0.cid == r.cid }) { open(p); return }
         let p = LocalProfile(id: UUID().uuidString, cid: r.cid, name: r.name, color: r.color, pin: r.pin,
-                             created: Date().timeIntervalSince1970)
+                             created: Date().timeIntervalSince1970, photo: r.photo)
         profiles.append(p)
         save()
         remote.removeAll { $0.cid == r.cid }
@@ -212,6 +215,17 @@ final class ProfileStore: ObservableObject {
             AppModel.shared.player.voice.listenerName = profiles[i].name.split(separator: " ").first.map(String.init)
             if name != nil { friends.renameMe(profiles[i].name) }
             schedulePush()
+        }
+    }
+
+    /// a new profile picture (nil removes it): shown here, sent to friends, saved for your other devices
+    func setPhoto(_ id: String, _ img: UIImage?) {
+        guard let i = profiles.firstIndex(where: { $0.id == id }) else { return }
+        profiles[i].photo = ProfilePhotos.save(img, cid: profiles[i].cid)
+        save()
+        if id == activeId {
+            friends.setPhoto(profiles[i].photo)
+            schedulePush(after: 3)
         }
     }
 
@@ -244,8 +258,10 @@ final class ProfileStore: ObservableObject {
             guard let d = v as? JSONDict, let cid = d.string("cid"), !mine.contains(cid) else { return nil }
             let pr = d.dict("profile") ?? [:]
             let name = pr.string("name") ?? ""
+            let ph = pr.string("photo")
             return RemoteProfile(cid: cid, name: name.isEmpty ? "Listener" : name, color: Int(pr.double("color") ?? 1),
-                                 pin: pr.string("pin") ?? "", at: d.double("at") ?? 0, device: d.string("device") ?? "")
+                                 pin: pr.string("pin") ?? "", at: d.double("at") ?? 0, device: d.string("device") ?? "",
+                                 photo: ph?.isEmpty == false ? ph : nil)
         }
         .sorted { $0.at > $1.at }
     }
@@ -319,7 +335,12 @@ final class ProfileStore: ObservableObject {
         e["at"] = Date().timeIntervalSince1970 * 1000
         e["device"] = Device.name
         e["did"] = Device.id
-        e["profile"] = ["name": p.name, "color": p.color, "pin": p.pin] as JSONDict
+        var pr = (before?.dict("profile")) ?? [:]
+        pr["name"] = p.name
+        pr["color"] = p.color
+        pr["pin"] = p.pin
+        pr["photo"] = p.photo ?? ""     // "" = no picture (a missing field means "not known", e.g. saved by the website)
+        e["profile"] = pr
         let old = Dictionary((before?.dicts("playlists") ?? []).compactMap { d in d.string("id").map { ($0, d) } }, uniquingKeysWith: { a, _ in a })
         e["playlists"] = u.playlists.map { pl -> JSONDict in
             var d = old[pl.id] ?? [:]
@@ -346,6 +367,14 @@ final class ProfileStore: ObservableObject {
             if let n = pr.string("name"), !n.isEmpty { profiles[i].name = n }
             if let c = pr.double("color") { profiles[i].color = Int(c) }
             if let pin = pr.string("pin") { profiles[i].pin = pin }
+            if let ph = pr.string("photo") {
+                let new = ph.isEmpty ? nil : ph
+                if new != profiles[i].photo {
+                    profiles[i].photo = new
+                    ProfilePhotos.forgetSharp(cid: profiles[i].cid)
+                    if profiles[i].id == activeId { friends.setPhoto(new) }
+                }
+            }
             save()
         }
         let at = d.double("at") ?? 0

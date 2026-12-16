@@ -23,6 +23,12 @@ final class AppModel: ObservableObject {
     @Published var carMode = false
     /// a friend code that arrived as a link (player://friend/… or a scanned QR)
     @Published var incomingFriendCode: String?
+    /// the tab on screen, and each tab's pages (so the player can open an artist or album page)
+    @Published var tab = 0
+    @Published var paths: [NavigationPath] = [NavigationPath(), NavigationPath(), NavigationPath(), NavigationPath()]
+    /// a short note at the top of the screen ("Added to queue")
+    @Published private(set) var toast: String?
+    private var toastTask: Task<Void, Never>?
 
     let library = LibraryStore()
     let player: PlayerController
@@ -54,6 +60,28 @@ final class AppModel: ObservableObject {
             Task { await connect(sync: true) }
         } else if account != nil {
             Task { await loadServers() }
+        }
+    }
+
+    /// open a page in the current tab, closing the full-screen player first
+    func open(_ r: Route) {
+        let wait = player.showNowPlaying
+        player.showNowPlaying = false
+        carMode = false
+        Task { @MainActor in
+            if wait { try? await Task.sleep(nanoseconds: 450_000_000) }
+            let t = min(max(self.tab, 0), self.paths.count - 1)
+            self.paths[t].append(r)
+        }
+    }
+
+    func showToast(_ text: String) {
+        toastTask?.cancel()
+        toast = text
+        toastTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            guard !Task.isCancelled else { return }
+            self?.toast = nil
         }
     }
 

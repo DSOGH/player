@@ -34,6 +34,7 @@ struct CircleQRCode: View {
     let text: String
     let initial: String
     let colors: [Color]
+    var photo: UIImage?
     @State private var matrix: [[Bool]] = []
     @State private var spin = false
 
@@ -49,7 +50,7 @@ struct CircleQRCode: View {
                 Circle().fill(.white).padding(d * 0.035)
                 Canvas { ctx, size in draw(ctx, size) }
                     .padding(d * 0.035)
-                ProfileAvatar(initial: initial, colors: colors, size: d * 0.15)
+                ProfileAvatar(initial: initial, colors: colors, size: d * 0.15, photo: photo)
                     .overlay(Circle().stroke(.white, lineWidth: d * 0.012))
             }
             .frame(width: d, height: d)
@@ -123,23 +124,95 @@ struct CircleQRCode: View {
     }
 }
 
+// MARK: - the round code (Player's own)
+
+/// Your friend code as rings of dashes, your photo in the middle. Only Player reads it (scan it in Friends).
+struct RingCodeView: View {
+    let token: UInt64
+    let initial: String
+    let colors: [Color]
+    var photo: UIImage?
+    @Environment(\.displayScale) private var scale
+    @State private var image: CGImage?
+
+    var body: some View {
+        GeometryReader { g in
+            let d = min(g.size.width, g.size.height)
+            ZStack {
+                if let image {
+                    Image(decorative: image, scale: 1).resizable().interpolation(.high)
+                }
+                ProfileAvatar(initial: initial, colors: colors, size: d * RingCode.avatar, photo: photo)
+            }
+            .frame(width: d, height: d)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .task(id: "\(token)-\(Int(d * scale))") {
+                image = RingCode.image(token, pixels: max(64, Int(d * scale)))
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+    }
+}
+
 // MARK: - scanning
 
+enum ScanResult {
+    case code(String)      // a QR code with a friend link
+    case ring(UInt64)      // a round code's token
+}
+
+/// Reads round codes from the camera picture (on its own queue)
+final class RingReader: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    let queue = DispatchQueue(label: "player.ring-reader", qos: .userInitiated)
+    var onToken: ((UInt64) -> Void)?
+    private let lock = NSLock()
+    private var _guide = CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6)
+    private var frames = 0
+    private var finished = false
+
+    /// the on-screen circle, in the camera picture's own coordinates (0…1)
+    var guide: CGRect {
+        get { lock.lock(); defer { lock.unlock() }; return _guide }
+        set { lock.lock(); _guide = newValue; lock.unlock() }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        frames += 1
+        guard !finished, frames % 2 == 0, let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard CVPixelBufferGetPlaneCount(pb) > 0, let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0) else { return }
+        let w = CVPixelBufferGetWidthOfPlane(pb, 0), h = CVPixelBufferGetHeightOfPlane(pb, 0)
+        let rb = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+        let g = guide
+        let gx = Double(g.midX) * Double(w), gy = Double(g.midY) * Double(h)
+        let gr = (Double(g.width) * Double(w) + Double(g.height) * Double(h)) / 4
+        let img = RingCode.Gray(p: UnsafePointer(base.assumingMemoryBound(to: UInt8.self)), w: w, h: h, rb: rb)
+        if let t = RingCode.decode(img, gx: gx, gy: gy, gr: gr) {
+            finished = true
+            onToken?(t)
+        }
+    }
+}
+
 struct QRScanner: UIViewControllerRepresentable {
-    let onCode: (String) -> Void
+    let onResult: (ScanResult) -> Void
 
     func makeUIViewController(context: Context) -> ScannerController {
         let vc = ScannerController()
-        vc.onCode = onCode
+        vc.onResult = onResult
         return vc
     }
 
     func updateUIViewController(_ vc: ScannerController, context: Context) {}
 
     final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
-        var onCode: ((String) -> Void)?
+        var onResult: ((ScanResult) -> Void)?
         private let session = AVCaptureSession()
         private var preview: AVCaptureVideoPreviewLayer?
+        private let reader = RingReader()
+        private let ring = CAShapeLayer()
+        private let hint = UILabel()
         private var done = false
 
         override func viewDidLoad() {
@@ -164,24 +237,75 @@ struct QRScanner: UIViewControllerRepresentable {
         private func setup() {
             guard let cam = AVCaptureDevice.default(for: .video), let input = try? AVCaptureDeviceInput(device: cam),
                   session.canAddInput(input) else { denied(); return }
+            session.beginConfiguration()
+            if session.canSetSessionPreset(.hd1920x1080) { session.sessionPreset = .hd1920x1080 }
             session.addInput(input)
+            if (try? cam.lockForConfiguration()) != nil {
+                if cam.isAutoFocusRangeRestrictionSupported { cam.autoFocusRangeRestriction = .near }
+                if cam.isFocusModeSupported(.continuousAutoFocus) { cam.focusMode = .continuousAutoFocus }
+                cam.unlockForConfiguration()
+            }
+            // QR codes (links from the website)
             let out = AVCaptureMetadataOutput()
-            guard session.canAddOutput(out) else { return }
-            session.addOutput(out)
-            out.setMetadataObjectsDelegate(self, queue: .main)
-            out.metadataObjectTypes = [.qr]
+            if session.canAddOutput(out) {
+                session.addOutput(out)
+                out.setMetadataObjectsDelegate(self, queue: .main)
+                out.metadataObjectTypes = [.qr]
+            }
+            // round codes
+            let video = AVCaptureVideoDataOutput()
+            video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+            video.alwaysDiscardsLateVideoFrames = true
+            if session.canAddOutput(video) {
+                session.addOutput(video)
+                video.setSampleBufferDelegate(reader, queue: reader.queue)
+            }
+            reader.onToken = { @Sendable [weak self] t in DispatchQueue.main.async { self?.finish(.ring(t)) } }
+            session.commitConfiguration()
+
             let p = AVCaptureVideoPreviewLayer(session: session)
             p.videoGravity = .resizeAspectFill
             p.frame = view.bounds
             view.layer.addSublayer(p)
             preview = p
+            ring.fillColor = UIColor.clear.cgColor
+            ring.strokeColor = UIColor.white.withAlphaComponent(0.85).cgColor
+            ring.lineWidth = 3
+            ring.lineDashPattern = [10, 8]
+            ring.lineCap = .round
+            view.layer.addSublayer(ring)
+            hint.text = "Fit the round code in the circle — or point at a QR code"
+            hint.textColor = .white
+            hint.font = .preferredFont(forTextStyle: .subheadline)
+            hint.textAlignment = .center
+            hint.numberOfLines = 0
+            hint.layer.shadowColor = UIColor.black.cgColor
+            hint.layer.shadowOpacity = 0.8
+            hint.layer.shadowRadius = 4
+            hint.layer.shadowOffset = .zero
+            view.addSubview(hint)
+            layoutGuide()
             let s = session
-            DispatchQueue.global(qos: .userInitiated).async { s.startRunning() }
+            DispatchQueue.global(qos: .userInitiated).async {
+                s.startRunning()
+                DispatchQueue.main.async { self.layoutGuide() }
+            }
+        }
+
+        private func layoutGuide() {
+            guard let preview else { return }
+            preview.frame = view.bounds
+            let d = min(view.bounds.width, view.bounds.height) * 0.74
+            let rect = CGRect(x: view.bounds.midX - d / 2, y: view.bounds.midY - d / 2 - 20, width: d, height: d)
+            ring.path = UIBezierPath(ovalIn: rect).cgPath
+            hint.frame = CGRect(x: 24, y: rect.maxY + 18, width: view.bounds.width - 48, height: 60)
+            let g = preview.metadataOutputRectConverted(fromLayerRect: rect)
+            if g.width > 0, g.height > 0, g.width.isFinite { reader.guide = g }
         }
 
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
-            preview?.frame = view.bounds
+            layoutGuide()
         }
 
         override func viewWillDisappear(_ animated: Bool) {
@@ -190,12 +314,17 @@ struct QRScanner: UIViewControllerRepresentable {
             DispatchQueue.global(qos: .userInitiated).async { s.stopRunning() }
         }
 
-        func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject], from connection: AVCaptureConnection) {
-            guard !done, let code = (objects.first as? AVMetadataMachineReadableCodeObject)?.stringValue,
-                  FriendsService.parseCode(code) != nil else { return }
+        private func finish(_ r: ScanResult) {
+            guard !done else { return }
             done = true
             UINotificationFeedbackGenerator().notificationOccurred(.success)
-            onCode?(code)
+            onResult?(r)
+        }
+
+        func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject], from connection: AVCaptureConnection) {
+            guard let code = (objects.first as? AVMetadataMachineReadableCodeObject)?.stringValue,
+                  FriendsService.parseCode(code) != nil else { return }
+            finish(.code(code))
         }
     }
 }
@@ -207,8 +336,15 @@ struct FriendAvatar: View {
     var size: CGFloat = 46
     var body: some View {
         Circle().fill(friend.tint.gradient)
-            .overlay(Text(String(friend.shownName.prefix(1)).uppercased()).font(.system(size: size * 0.42, weight: .bold, design: .rounded)).foregroundStyle(.white))
+            .overlay {
+                if let img = ProfilePhotos.decode(friend.photo) {
+                    Image(uiImage: img).renderingMode(.original).resizable().scaledToFill()
+                } else {
+                    Text(String(friend.shownName.prefix(1)).uppercased()).font(.system(size: size * 0.42, weight: .bold, design: .rounded)).foregroundStyle(.white)
+                }
+            }
             .frame(width: size, height: size)
+            .clipShape(Circle())
     }
 }
 
@@ -281,9 +417,12 @@ struct FriendsView: View {
         .sheet(isPresented: $showCode) { InviteSheet() }
         .sheet(isPresented: $scanning) {
             NavigationStack {
-                QRScanner { code in
+                QRScanner { result in
                     scanning = false
-                    accept(code)
+                    switch result {
+                    case .code(let code): accept(code)
+                    case .ring(let token): acceptRing(token)
+                    }
                 }
                 .ignoresSafeArea()
                 .navigationTitle("Scan a friend’s code")
@@ -331,6 +470,17 @@ struct FriendsView: View {
         return m.text ?? ""
     }
 
+    private func acceptRing(_ token: UInt64) {
+        message = "Found a code — looking it up…"
+        Task {
+            if let code = await friends.lookupRing(token) {
+                accept(code)
+            } else {
+                message = "Couldn’t find that code. Ask your friend to open “Show my code” again (and check you’re both online)."
+            }
+        }
+    }
+
     private func accept(_ code: String) {
         Task {
             do {
@@ -343,46 +493,73 @@ struct FriendsView: View {
     }
 }
 
-/// Your code: a round QR to scan, or AirDrop / share the link
+/// Your code: the round code (scan it in Player), a regular QR (for the website), or AirDrop / share the link
 struct InviteSheet: View {
     @EnvironmentObject var friends: FriendsService
     @EnvironmentObject var profiles: ProfileStore
     @Environment(\.dismiss) private var dismiss
     @State private var invite: (code: String, link: String)?
     @State private var copied = false
+    @State private var token = RingCode.newToken()
+    @State private var posted: Bool?
+    @State private var showQR = false
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 22) {
-                if let invite, let p = profiles.active {
-                    CircleQRCode(text: invite.link, initial: p.initial, colors: p.gradient)
+            ScrollView {
+                VStack(spacing: 22) {
+                    if let invite, let p = profiles.active {
+                        let photo = ProfilePhotos.image(cid: p.cid, small: p.photo)
+                        Picker("Code", selection: $showQR) {
+                            Text("Round code").tag(false)
+                            Text("QR code").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, 30)
+                        Group {
+                            if showQR {
+                                CircleQRCode(text: invite.link, initial: p.initial, colors: p.gradient, photo: photo)
+                                    .shadow(color: p.gradient.first?.opacity(0.5) ?? .clear, radius: 30)
+                            } else {
+                                RingCodeView(token: token, initial: p.initial, colors: p.gradient, photo: photo)
+                                    .shadow(color: .black.opacity(0.6), radius: 24, y: 8)
+                            }
+                        }
                         .frame(maxWidth: 330)
                         .padding(.horizontal, 30)
-                        .shadow(color: p.gradient.first?.opacity(0.5) ?? .clear, radius: 30)
-                    VStack(spacing: 4) {
-                        Text(p.name).font(.title2.bold())
-                        Text("Scan with Player — on a phone or on the website").font(.footnote).foregroundStyle(Theme.text2)
-                    }
-                    if let url = URL(string: invite.link) {
-                        ShareLink(item: url, subject: Text("Add me on Player"), message: Text("Add me as a friend on Player 🎧")) {
-                            Label("AirDrop or share", systemImage: "square.and.arrow.up")
-                                .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
-                                .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .foregroundStyle(.white)
+                        .transition(.opacity)
+                        VStack(spacing: 4) {
+                            Text(p.name).font(.title2.bold())
+                            Text(showQR ? "Scan with Player, the website, or the Camera app" : "Scan in Player › Friends › Scan a code")
+                                .font(.footnote).foregroundStyle(Theme.text2)
+                            if !showQR, posted == false {
+                                Text("Couldn’t get the round code ready (no connection?). The QR code still works.")
+                                    .font(.caption).foregroundStyle(.orange).multilineTextAlignment(.center).padding(.horizontal, 30)
+                            }
                         }
-                        .padding(.horizontal, 30)
+                        if let url = URL(string: invite.link) {
+                            ShareLink(item: url, subject: Text("Add me on Player"), message: Text("Add me as a friend on Player 🎧")) {
+                                Label("AirDrop or share", systemImage: "square.and.arrow.up")
+                                    .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
+                                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 30)
+                        }
+                        Button {
+                            UIPasteboard.general.string = invite.code
+                            copied = true
+                        } label: {
+                            Label(copied ? "Copied" : "Copy code", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        }
+                        Text("Each code is a new private key for one friendship. Anyone with it can add you, so share it with people you know.")
+                            .font(.caption).foregroundStyle(Theme.text3).multilineTextAlignment(.center).padding(.horizontal, 36)
+                    } else {
+                        ProgressView().padding(.top, 80)
                     }
-                    Button {
-                        UIPasteboard.general.string = invite.code
-                        copied = true
-                    } label: {
-                        Label(copied ? "Copied" : "Copy code", systemImage: copied ? "checkmark" : "doc.on.doc")
-                    }
-                    Text("Each code is a new private key for one friendship. Anyone with it can add you, so share it with people you know.")
-                        .font(.caption).foregroundStyle(Theme.text3).multilineTextAlignment(.center).padding(.horizontal, 36)
-                } else {
-                    ProgressView()
                 }
+                .padding(.vertical, 16)
+                .animation(.easeInOut(duration: 0.25), value: showQR)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.bg)
@@ -391,7 +568,11 @@ struct InviteSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear {
                 if !friends.ready { friends.setup(name: profiles.active?.name ?? "Me") }
-                if invite == nil { invite = friends.createInvite() }
+                if invite == nil, let inv = friends.createInvite() {
+                    invite = inv
+                    let t = token
+                    Task { posted = await friends.publishRing(token: t, code: inv.code) }
+                }
             }
         }
     }

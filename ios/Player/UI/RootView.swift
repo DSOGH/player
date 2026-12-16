@@ -179,6 +179,10 @@ struct MainView: View {
             }
         }
         .ignoresSafeArea(.keyboard)
+        .overlay(alignment: .top) {
+            if let t = app.toast { ToastView(text: t) }
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: app.toast)
         .sheet(isPresented: $app.showSettings) { NavigationStack { SettingsView() } }
         .sheet(item: Binding(get: { player.showNowPlaying ? nil : app.addToPlaylist }, set: { app.addToPlaylist = $0 })) { l in
             AddToPlaylistSheet(tracks: l.tracks)
@@ -211,20 +215,24 @@ struct MainView: View {
     }
 
     private func tabs(mini: Bool) -> some View {
-        TabView {
-            NavigationStack { HomeView() }
-                .modifier(MiniInset(on: mini))
+        TabView(selection: $app.tab) {
+            NavigationStack(path: $app.paths[0]) { HomeView().miniBar() }
+                .environment(\.showsMiniPlayer, mini)
                 .tabItem { Label("Home", systemImage: "house.fill") }
-            NavigationStack { SearchView() }
-                .modifier(MiniInset(on: mini))
+                .tag(0)
+            NavigationStack(path: $app.paths[1]) { SearchView().miniBar() }
+                .environment(\.showsMiniPlayer, mini)
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
-            NavigationStack { LibraryView() }
-                .modifier(MiniInset(on: mini))
+                .tag(1)
+            NavigationStack(path: $app.paths[2]) { LibraryView().miniBar() }
+                .environment(\.showsMiniPlayer, mini)
                 .tabItem { Label("Your Library", systemImage: "square.stack.fill") }
-            NavigationStack { FriendsView().libraryDestinations() }
-                .modifier(MiniInset(on: mini))
+                .tag(2)
+            NavigationStack(path: $app.paths[3]) { FriendsView().miniBar().libraryDestinations() }
+                .environment(\.showsMiniPlayer, mini)
                 .tabItem { Label("Friends", systemImage: "person.2.fill") }
                 .badge(friends.unread)
+                .tag(3)
         }
     }
 
@@ -260,9 +268,18 @@ struct MainView: View {
     }
 }
 
-struct MiniInset: ViewModifier {
-    let on: Bool
-    func body(content: Content) -> some View {
-        if on { content.miniPlayerInset() } else { content }
+/// "Added to queue" and friends: a small pill that drops in at the top for a moment
+struct ToastView: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.1)))
+            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+            .padding(.top, 6)
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .allowsHitTesting(false)
     }
 }

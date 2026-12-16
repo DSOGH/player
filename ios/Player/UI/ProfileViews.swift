@@ -1,16 +1,31 @@
+import PhotosUI
 import SwiftUI
 
-/// A round avatar: the profile's gradient and initial
+/// A round avatar: the profile's photo, or its gradient and initial
 struct ProfileAvatar: View {
     let initial: String
     let colors: [Color]
     var size: CGFloat = 44
+    var photo: UIImage?
 
     var body: some View {
         Circle()
             .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
-            .overlay(Text(initial.isEmpty ? "?" : initial).font(.system(size: size * 0.42, weight: .heavy, design: .rounded)).foregroundStyle(.white))
+            .overlay {
+                if let photo {
+                    Image(uiImage: photo).renderingMode(.original).resizable().scaledToFill()
+                } else {
+                    Text(initial.isEmpty ? "?" : initial).font(.system(size: size * 0.42, weight: .heavy, design: .rounded)).foregroundStyle(.white)
+                }
+            }
             .frame(width: size, height: size)
+            .clipShape(Circle())
+    }
+}
+
+extension ProfileAvatar {
+    init(profile p: LocalProfile, size: CGFloat) {
+        self.init(initial: p.initial, colors: p.gradient, size: size, photo: ProfilePhotos.image(cid: p.cid, small: p.photo))
     }
 }
 
@@ -51,7 +66,8 @@ struct ProfilePickerView: View {
                             Button {
                                 if editing { editProfile = p } else if p.hasPin { pinFor = .local(p) } else { profiles.open(p) }
                             } label: {
-                                tile(p.initial, p.gradient, p.name, sub: p.hasPin ? "lock.fill" : nil, wiggle: editing)
+                                tile(p.initial, p.gradient, p.name, sub: p.hasPin ? "lock.fill" : nil, wiggle: editing,
+                                     photo: ProfilePhotos.image(cid: p.cid, small: p.photo))
                             }
                             .buttonStyle(.plain)
                         }
@@ -77,7 +93,8 @@ struct ProfilePickerView: View {
                                     Button {
                                         if r.pin.isEmpty { profiles.adopt(r) } else { pinFor = .remote(r) }
                                     } label: {
-                                        tile(r.initial, r.gradient, r.name, sub: r.pin.isEmpty ? "icloud.and.arrow.down" : "lock.fill", wiggle: false)
+                                        tile(r.initial, r.gradient, r.name, sub: r.pin.isEmpty ? "icloud.and.arrow.down" : "lock.fill", wiggle: false,
+                                             photo: ProfilePhotos.decode(r.photo))
                                             .opacity(0.9)
                                     }
                                     .buttonStyle(.plain)
@@ -123,9 +140,9 @@ struct ProfilePickerView: View {
         }
     }
 
-    private func tile(_ initial: String, _ colors: [Color], _ name: String, sub: String?, wiggle: Bool) -> some View {
+    private func tile(_ initial: String, _ colors: [Color], _ name: String, sub: String?, wiggle: Bool, photo: UIImage?) -> some View {
         VStack(spacing: 10) {
-            ProfileAvatar(initial: initial, colors: colors, size: 96)
+            ProfileAvatar(initial: initial, colors: colors, size: 96, photo: photo)
                 .shadow(color: colors.first?.opacity(0.45) ?? .clear, radius: 16, y: 6)
                 .overlay(alignment: .bottomTrailing) {
                     if wiggle {
@@ -150,16 +167,39 @@ struct ProfileEditor: View {
     @State private var usePin = false
     @State private var pin = ""
     @State private var confirmDelete = false
+    @State private var pick: PhotosPickerItem?
+    @State private var newPhoto: UIImage?
+    @State private var photoChanged = false
+    @State private var loadingPhoto = false
+
+    private var shownPhoto: UIImage? {
+        if photoChanged { return newPhoto }
+        return profile.flatMap { ProfilePhotos.image(cid: $0.cid, small: $0.photo) }
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    HStack {
-                        Spacer()
-                        ProfileAvatar(initial: String(name.prefix(1)).uppercased(), colors: ProfileColors.gradient(color), size: 110)
-                        Spacer()
+                    VStack(spacing: 12) {
+                        ProfileAvatar(initial: String(name.prefix(1)).uppercased(), colors: ProfileColors.gradient(color), size: 110, photo: shownPhoto)
+                            .overlay { if loadingPhoto { ProgressView().tint(.white) } }
+                        HStack(spacing: 18) {
+                            PhotosPicker(selection: $pick, matching: .images) {
+                                Label(shownPhoto == nil ? "Add photo" : "Change photo", systemImage: "camera.fill")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            if shownPhoto != nil {
+                                Button("Remove", role: .destructive) {
+                                    newPhoto = nil
+                                    photoChanged = true
+                                }
+                                .font(.subheadline.weight(.semibold))
+                            }
+                        }
+                        .buttonStyle(.borderless)
                     }
+                    .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
                     TextField("Name", text: $name).font(.title3)
                 }
@@ -183,7 +223,7 @@ struct ProfileEditor: View {
                             .keyboardType(.numberPad)
                     }
                 } footer: {
-                    Text("Works on the website too — it’s the same profile everywhere.")
+                    Text("Works on the website too — it’s the same profile everywhere. Your photo shows for your friends in Player.")
                 }
                 if let p = profile {
                     Section {
@@ -208,6 +248,18 @@ struct ProfileEditor: View {
                     if let p = profile { Task { await profiles.remove(p, everywhere: true); dismiss() } }
                 }
             }
+            .onChange(of: pick) { item in
+                guard let item else { return }
+                loadingPhoto = true
+                Task {
+                    if let d = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: d) {
+                        newPhoto = ProfilePhotos.square(img, side: 640)
+                        photoChanged = true
+                    }
+                    loadingPhoto = false
+                    pick = nil
+                }
+            }
             .onAppear {
                 name = profile?.name ?? suggestedName
                 color = profile?.color ?? Int.random(in: 0..<ProfileColors.all.count)
@@ -221,8 +273,10 @@ struct ProfileEditor: View {
         if let p = profile {
             let newPin: String?? = !usePin ? .some(nil) : (pin.isEmpty ? nil : .some(pin))
             profiles.update(p.id, name: n, color: color, pin: newPin)
+            if photoChanged { profiles.setPhoto(p.id, newPhoto) }
         } else {
-            profiles.create(name: n, color: color, pin: usePin ? pin : nil)
+            let p = profiles.create(name: n, color: color, pin: usePin ? pin : nil)
+            if photoChanged, let newPhoto { profiles.setPhoto(p.id, newPhoto) }
         }
         dismiss()
     }

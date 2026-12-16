@@ -245,7 +245,7 @@ struct SettingsView: View {
             Section {
                 if let p = profiles.active {
                     HStack(spacing: 12) {
-                        ProfileAvatar(initial: p.initial, colors: p.gradient, size: 40)
+                        ProfileAvatar(profile: p, size: 40)
                         VStack(alignment: .leading) {
                             Text(p.name).font(.headline)
                             Text(cloudLine).font(.caption).foregroundStyle(Theme.text2)

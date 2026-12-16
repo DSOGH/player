@@ -20,6 +20,7 @@ enum Route: Hashable {
 extension View {
     func libraryDestinations() -> some View {
         navigationDestination(for: Route.self) { r in
+            Group {
             switch r {
             case .album(let a): AlbumDetailView(album: a)
             case .artist(let a): ArtistDetailView(artist: a)
@@ -36,6 +37,8 @@ extension View {
             case .friends: FriendsView()
             case .chat(let id): ChatView(friendId: id)
             }
+            }
+            .miniBar()
         }
     }
 }

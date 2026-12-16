@@ -268,6 +268,7 @@ struct AlbumDetailView: View {
                     TrackRow(track: t, number: t.index > 0 ? t.index : i + 1)
                 }
                 .buttonStyle(.plain)
+                .trackSwipes(t)
                 .listRowBackground(Color.clear)
             }
             if !tracks.isEmpty {
@@ -395,6 +396,7 @@ struct SongsView: View {
             ForEach(Array(list.enumerated()), id: \.element.id) { i, t in
                 Button { player.play(list, start: i, from: title) } label: { TrackRow(track: t) }
                     .buttonStyle(.plain)
+                    .trackSwipes(t)
                     .listRowBackground(Color.clear)
             }
         }
@@ -456,6 +458,7 @@ struct PlaylistDetailView: View {
             ForEach(Array(tracks.enumerated()), id: \.offset) { i, t in
                 Button { player.play(tracks, start: i, from: playlist.title) } label: { TrackRow(track: t) }
                     .buttonStyle(.plain)
+                    .trackSwipes(t)
                     .listRowBackground(Color.clear)
             }
         }
@@ -558,6 +561,7 @@ struct SearchView: View {
                         ForEach(Array(results.tracks.enumerated()), id: \.element.id) { i, t in
                             Button { player.play(results.tracks, start: i, from: "Search") } label: { TrackRow(track: t) }
                                 .buttonStyle(.plain)
+                                .trackSwipes(t)
                                 .listRowBackground(Theme.bg)
                         }
                     }
@@ -607,6 +611,7 @@ struct LikedSongsView: View {
             ForEach(Array(list.enumerated()), id: \.element.id) { i, t in
                 Button { player.play(list, start: i, from: "Liked Songs") } label: { TrackRow(track: t) }
                     .buttonStyle(.plain)
+                    .trackSwipes(t, like: false)
                     .listRowBackground(Color.clear)
                     .swipeActions { Button("Unlike", role: .destructive) { library.toggleLike(t) } }
             }
@@ -640,7 +645,7 @@ struct UserPlaylistView: View {
                     PlaylistMosaic(tracks: tracks, size: 210).shadow(color: .black.opacity(0.5), radius: 24, y: 10)
                     Text(p.name).font(.title2.bold()).multilineTextAlignment(.center)
                     HStack(spacing: 6) {
-                        if let a = profiles.active { ProfileAvatar(initial: a.initial, colors: a.gradient, size: 20) }
+                        if let a = profiles.active { ProfileAvatar(profile: a, size: 20) }
                         Text("\(profiles.active?.name ?? "You") · \(tracks.count) songs · \(Int(tracks.reduce(0) { $0 + $1.duration } / 60)) min")
                             .font(.caption).foregroundStyle(Theme.text2)
                     }
@@ -663,6 +668,12 @@ struct UserPlaylistView: View {
                 ForEach(Array(tracks.enumerated()), id: \.offset) { i, t in
                     Button { player.play(tracks, start: i, from: p.name) } label: { TrackRow(track: t) }
                         .buttonStyle(.plain)
+                        .trackSwipes(t, like: false) {
+                            let w = library.webId(t)
+                            library.editPlaylist(id) { pl in
+                                if let k = pl.trackIds.firstIndex(of: w) { pl.trackIds.remove(at: k) }
+                            }
+                        }
                         .listRowBackground(Color.clear)
                 }
                 .onDelete { idx in

@@ -113,7 +113,10 @@ struct NowPlayingView: View {
                 .onTapGesture { withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { panel = nil } }
             VStack(alignment: .leading, spacing: 2) {
                 Text(player.current?.title ?? "").font(.headline).lineLimit(1)
-                Text(player.current?.artist ?? "").font(.subheadline).foregroundStyle(Theme.text2).lineLimit(1)
+                Button { openArtist() } label: {
+                    Text(player.current?.artist ?? "").font(.subheadline).foregroundStyle(Theme.text2).lineLimit(1)
+                }
+                .buttonStyle(.plain)
             }
             Spacer(minLength: 4)
             likeButton.font(.title3)
@@ -156,6 +159,8 @@ struct NowPlayingView: View {
                     Button { player.startRadio(t) } label: { Label("Start DJ Radio", systemImage: "dot.radiowaves.left.and.right") }
                     Button { app.addToPlaylist = TrackList([t]) } label: { Label("Add to playlist", systemImage: "text.badge.plus") }
                     Button { app.sendSong = t } label: { Label("Send to a friend", systemImage: "paperplane") }
+                    Button { openAlbum() } label: { Label("Go to album", systemImage: "opticaldisc") }
+                    Button { openArtist() } label: { Label("Go to artist", systemImage: "music.mic") }
                 }
                 Button { booth = true } label: { Label("DJ Booth", systemImage: "slider.vertical.3") }
                 Button { app.carMode = true } label: { Label("Car mode", systemImage: "car.fill") }
@@ -222,13 +227,36 @@ struct NowPlayingView: View {
     private var titleRow: some View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(player.current?.title ?? "Not playing").font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.8)
-                Text(player.current?.artist ?? "").font(.title3).foregroundStyle(Theme.text2).lineLimit(1)
+                Button { openAlbum() } label: {
+                    Text(player.current?.title ?? "Not playing").font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.8)
+                }
+                .buttonStyle(.plain)
+                Button { openArtist() } label: {
+                    Text(player.current?.artist ?? "").font(.title3).foregroundStyle(Theme.text2).lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                if let t = player.current, !t.album.isEmpty {
+                    Button { openAlbum() } label: {
+                        Label(t.album + (t.year > 0 ? " · \(t.year)" : ""), systemImage: "opticaldisc")
+                            .font(.footnote.weight(.medium)).foregroundStyle(Theme.text3).lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
             Spacer()
             likeButton.font(.title2)
         }
         .foregroundStyle(.white)
+    }
+
+    private func openArtist() {
+        guard let t = player.current else { return }
+        app.open(.artist(library.artist(of: t)))
+    }
+
+    private func openAlbum() {
+        guard let t = player.current, !t.albumKey.isEmpty else { return }
+        app.open(.album(library.album(of: t)))
     }
 
     @ViewBuilder

@@ -88,6 +88,54 @@ struct TrackRow: View {
     }
 }
 
+/// Spotify-style swipes on a song in a list: swipe right to add it to the queue, swipe left to like it
+struct TrackSwipes: ViewModifier {
+    let track: Track
+    var like = true
+    /// in your own playlists the left swipe removes the song instead
+    var remove: (() -> Void)?
+    @EnvironmentObject var player: PlayerController
+    @EnvironmentObject var library: LibraryStore
+
+    func body(content: Content) -> some View {
+        let liked = library.isLiked(track)
+        let queued = content.swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button {
+                player.addToQueue([track])
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                AppModel.shared.showToast("Added to queue")
+            } label: {
+                Label("Queue", systemImage: "text.append")
+            }
+            .tint(Color(hex: "#1fbf5f"))
+        }
+        if let remove {
+            queued.swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button(role: .destructive) { remove() } label: { Label("Remove", systemImage: "trash") }
+            }
+        } else if like {
+            queued.swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button {
+                    library.toggleLike(track)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    AppModel.shared.showToast(liked ? "Removed from Liked Songs" : "Added to Liked Songs")
+                } label: {
+                    Label(liked ? "Unlike" : "Like", systemImage: liked ? "heart.slash.fill" : "heart.fill")
+                }
+                .tint(Theme.accent)
+            }
+        } else {
+            queued
+        }
+    }
+}
+
+extension View {
+    func trackSwipes(_ t: Track, like: Bool = true, remove: (() -> Void)? = nil) -> some View {
+        modifier(TrackSwipes(track: t, like: like, remove: remove))
+    }
+}
+
 struct TrackMenu: View {
     let track: Track
     @EnvironmentObject var player: PlayerController
@@ -130,7 +178,7 @@ struct ProfileButton: View {
             Button { app.showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
         } label: {
             if let p = profiles.active {
-                ProfileAvatar(initial: p.initial, colors: p.gradient, size: 32)
+                ProfileAvatar(profile: p, size: 32)
             } else {
                 Image(systemName: "person.crop.circle.fill").font(.title2)
             }
@@ -264,8 +312,27 @@ struct MiniProgress: View {
     }
 }
 
-extension View {
-    func miniPlayerInset() -> some View {
-        safeAreaInset(edge: .bottom, spacing: 0) { MiniPlayer() }
+private struct MiniShownKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    /// true inside the tabs when the small player sits at the bottom (not in the side-by-side layout)
+    var showsMiniPlayer: Bool {
+        get { self[MiniShownKey.self] }
+        set { self[MiniShownKey.self] = newValue }
     }
+}
+
+/// Every page puts the small player in its own bottom inset, so anything the page pins to its bottom
+/// (like the chat's message box) sits above the player instead of under it.
+struct MiniBar: ViewModifier {
+    @Environment(\.showsMiniPlayer) private var on
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if on { MiniPlayer() }
+        }
+    }
+}
+
+extension View {
+    func miniBar() -> some View { modifier(MiniBar()) }
 }

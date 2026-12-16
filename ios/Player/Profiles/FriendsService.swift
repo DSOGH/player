@@ -26,6 +26,8 @@ final class FriendsService: ObservableObject {
     private var sig = ""
     private var fromSelf = false
     private var npSent: (id: String, at: Date)?
+    /// your profile picture (small, base64) — goes out with your name
+    private var myPhoto: String?
 
     var ready: Bool { me != nil }
     var unread: Int { list.reduce(0) { $0 + ($1.unread ?? 0) } }
@@ -111,6 +113,7 @@ final class FriendsService: ObservableObject {
             c.unread = nil
             c.np = nil
             c.npAt = nil
+            c.photo = nil          // pictures stay out of the sync copies (they come with each friend's profile)
             return JSONTools.dict(c)
         }
     }
@@ -175,7 +178,33 @@ final class FriendsService: ObservableObject {
         m.name = n
         me = m
         persist()
-        if changed { for f in list { Task { await send(f, ["type": "profile", "name": n], store: false) } } }
+        if changed { broadcastProfile() }
+    }
+
+    /// your name and picture, as friends receive them
+    private func profileBody() -> JSONDict {
+        ["type": "profile", "name": me?.name ?? "Friend", "photo": myPhoto ?? ""]
+    }
+
+    private func broadcastProfile() {
+        guard me != nil, !list.isEmpty else { return }
+        let body = profileBody()
+        for f in list { Task { await send(f, body, store: false) } }
+        if let id = profileId { UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "profileSentAt-\(id)") }
+    }
+
+    /// a new profile picture: friends see it next time they check in
+    func setPhoto(_ photo: String?, announce: Bool = true) {
+        let changed = photo != myPhoto
+        myPhoto = photo
+        if changed, announce { broadcastProfile() }
+    }
+
+    /// once a day, send your profile again, for friends who missed it (the relay keeps messages ~12 hours)
+    func refreshProfileIfStale() {
+        guard let id = profileId, myPhoto != nil else { return }
+        let last = UserDefaults.standard.double(forKey: "profileSentAt-\(id)")
+        if Date().timeIntervalSince1970 - last > 20 * 3600 { broadcastProfile() }
     }
 
     // MARK: - invites
@@ -193,6 +222,50 @@ final class FriendsService: ObservableObject {
         let name = (m.name ?? "Friend").addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.!~*'()"))) ?? ""
         let code = "\(m.id).\(key).\(name)"
         return (code, Self.site + "#/friend/" + code)
+    }
+
+    // MARK: - the round code
+
+    /// the round code only holds a short token: the invite itself waits on the relay, under a topic and a key
+    /// that both come from the token (so only someone who saw the code can find and read it)
+    private static func ringParts(_ token: UInt64) -> (topic: String, key: SymmetricKey) {
+        let hex = String(format: "%014llx", token)
+        let t = Codec.b64u(Data(SHA256.hash(data: Data("player-ring:\(hex)".utf8))))
+        let k = SymmetricKey(data: Data(SHA256.hash(data: Data("player-ring-key:\(hex)".utf8))))
+        return ("plyr_rc_" + String(t.prefix(22)), k)
+    }
+
+    /// put an invite up for a round code (kept by the relay for about 12 hours)
+    func publishRing(token: UInt64, code: String) async -> Bool {
+        let parts = Self.ringParts(token)
+        let iv = Codec.randomBytes(12)
+        guard let plain = JSONTools.data(["code": code, "at": Date().timeIntervalSince1970 * 1000] as JSONDict),
+              let nonce = try? AES.GCM.Nonce(data: iv), let box = try? AES.GCM.seal(plain, using: parts.key, nonce: nonce),
+              let env = JSONTools.data(["v": 1, "iv": Codec.b64u(iv), "c": Codec.b64u(box.ciphertext + box.tag)] as JSONDict),
+              let text = String(data: env, encoding: .utf8) else { return false }
+        return await post(parts.topic, text, cache: true)
+    }
+
+    /// the invite behind a scanned round code
+    func lookupRing(_ token: UInt64) async -> String? {
+        let parts = Self.ringParts(token)
+        var c = URLComponents(string: "\(relay)/\(parts.topic)/json")
+        c?.queryItems = [URLQueryItem(name: "poll", value: "1"), URLQueryItem(name: "since", value: "all")]
+        guard let url = c?.url, let res = try? await URLSession.shared.data(from: url),
+              ((res.1 as? HTTPURLResponse)?.statusCode ?? 0) == 200,
+              let text = String(data: res.0, encoding: .utf8) else { return nil }
+        var found: String?
+        for line in text.split(separator: "\n") {
+            guard let evt = JSONTools.parse(Data(line.utf8)), evt.string("event") == "message",
+                  let body = evt.string("message"), let env = JSONTools.parse(Data(body.utf8)),
+                  let iv = env.string("iv").flatMap(Codec.unb64u), let cdata = env.string("c").flatMap(Codec.unb64u), cdata.count > 16,
+                  let nonce = try? AES.GCM.Nonce(data: iv),
+                  let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: cdata.prefix(cdata.count - 16), tag: cdata.suffix(16)),
+                  let plain = try? AES.GCM.open(box, using: parts.key), let msg = JSONTools.parse(plain),
+                  let code = msg.string("code") else { continue }
+            found = code     // the newest one wins
+        }
+        return found
     }
 
     static func parseCode(_ s: String) -> (id: String, key: String, name: String)? {
@@ -241,6 +314,7 @@ final class FriendsService: ObservableObject {
         save()
         // tell them who we are (encrypted with the key from their invite)
         await send(f, ["type": "hello", "from": f.via ?? m.id, "name": m.name ?? "Friend"], store: false)
+        if myPhoto != nil { await send(f, profileBody(), store: false) }
         return f
     }
 
@@ -308,7 +382,13 @@ final class FriendsService: ObservableObject {
         let type = msg.string("type") ?? ""
         let topic = type == "np" || type == "profile" ? Self.npTopic(f.id) : Self.topic(f.id)
         let ok: Bool
-        if let env = seal(msg, kid: f.kid) { ok = await post(topic, env, cache: true) } else { ok = false }
+        var env = seal(msg, kid: f.kid)
+        // the relay takes up to 4 KB per message: a picture that doesn't fit stays home
+        if let e = env, e.utf8.count > 4000, msg["photo"] != nil {
+            msg["photo"] = nil
+            env = seal(msg, kid: f.kid)
+        }
+        if let env { ok = await post(topic, env, cache: true) } else { ok = false }
         if store, var s = stored {
             s.state = ok ? "sent" : "failed"
             replace(s, in: f.id)
@@ -452,10 +532,12 @@ final class FriendsService: ObservableObject {
                 list[i].name = name
                 save()
             } else if let inv = pending.first(where: { $0.kid == kid }), !from.isEmpty {
-                list.append(Friend(id: from, name: name, key: inv.key, kid: inv.kid, color: FriendColors.forId(from),
-                                   added: Date().timeIntervalSince1970 * 1000, via: inv.via ?? me?.id, unread: 0))
+                let nf = Friend(id: from, name: name, key: inv.key, kid: inv.kid, color: FriendColors.forId(from),
+                                added: Date().timeIntervalSince1970 * 1000, via: inv.via ?? me?.id, unread: 0)
+                list.append(nf)
                 removed[from] = nil
                 save()
+                if myPhoto != nil { let body = profileBody(); Task { await send(nf, body, store: false) } }
             }
             return
         }
@@ -467,6 +549,10 @@ final class FriendsService: ObservableObject {
             persist()
         case "profile":
             list[i].name = String((msg.string("name") ?? list[i].name).prefix(40))
+            if let ph = msg["photo"] as? String {
+                // "" = they removed their picture
+                if ph.isEmpty { list[i].photo = nil } else if ph.count < 6000, Data(base64Encoded: ph) != nil { list[i].photo = ph }
+            }
             save()
         default:
             var clean = msg
