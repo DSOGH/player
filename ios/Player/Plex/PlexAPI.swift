@@ -270,6 +270,9 @@ enum PlexAPI {
         let mc = try await container(ep, "/playlists", ["playlistType": "audio"])
         return mc.arr("Metadata").compactMap { m in
             guard let k = m.str("ratingKey") else { return nil }
+            // the website's / app's own storage playlists aren't music
+            let title = m.str("title") ?? ""
+            if title == "Player sync" || title.hasPrefix("Player analysis") { return nil }
             return Playlist(id: k, title: m.str("title") ?? "Playlist", count: Int(m.num("leafCount") ?? 0),
                             thumb: m.str("composite") ?? m.str("thumb"), duration: (m.num("duration") ?? 0) / 1000,
                             smart: m.bool("smart"))

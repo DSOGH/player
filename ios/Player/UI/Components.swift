@@ -97,8 +97,46 @@ struct TrackMenu: View {
         Button { player.playNext([track]) } label: { Label("Play Next", systemImage: "text.insert") }
         Button { player.addToQueue([track]) } label: { Label("Add to Queue", systemImage: "text.append") }
         Button { player.startRadio(track) } label: { Label("Start DJ Radio", systemImage: "dot.radiowaves.left.and.right") }
-        Button { library.toggleLike(track, ep: AppModel.shared.endpoint) } label: {
-            library.isLiked(track) ? Label("Unlove", systemImage: "heart.slash") : Label("Love", systemImage: "heart")
+        Button { library.toggleLike(track) } label: {
+            library.isLiked(track) ? Label("Remove from Liked Songs", systemImage: "heart.slash") : Label("Add to Liked Songs", systemImage: "heart")
+        }
+        Button { AppModel.shared.addToPlaylist = TrackList([track]) } label: { Label("Add to playlist", systemImage: "text.badge.plus") }
+        Button { AppModel.shared.sendSong = track } label: { Label("Send to a friend", systemImage: "paperplane") }
+    }
+}
+
+/// songs waiting for "Add to playlist"
+struct TrackList: Identifiable {
+    let id = UUID()
+    let tracks: [Track]
+    init(_ t: [Track]) { tracks = t }
+}
+
+/// The active profile's avatar: switch profile, edit it, settings
+struct ProfileButton: View {
+    @EnvironmentObject var profiles: ProfileStore
+    @EnvironmentObject var app: AppModel
+    @State private var editing = false
+
+    var body: some View {
+        Menu {
+            if let p = profiles.active {
+                Section(p.name) {
+                    Button { editing = true } label: { Label("Edit profile", systemImage: "person.crop.circle") }
+                    Button { profiles.switchProfile() } label: { Label("Switch profile", systemImage: "person.2.circle") }
+                }
+            }
+            Button { app.carMode = true } label: { Label("Car mode", systemImage: "car.fill") }
+            Button { app.showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
+        } label: {
+            if let p = profiles.active {
+                ProfileAvatar(initial: p.initial, colors: p.gradient, size: 32)
+            } else {
+                Image(systemName: "person.crop.circle.fill").font(.title2)
+            }
+        }
+        .sheet(isPresented: $editing) {
+            if let p = profiles.active { ProfileEditor(profile: p, suggestedName: "") }
         }
     }
 }
@@ -201,7 +239,7 @@ struct MiniPlayer: View {
             .padding(.bottom, 4)
             .offset(x: drag)
             .contentShape(Rectangle())
-            .onTapGesture { player.showNowPlaying = true }
+            .onTapGesture { withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { player.showNowPlaying = true } }
             .gesture(
                 DragGesture(minimumDistance: 20)
                     .onChanged { v in if abs(v.translation.width) > abs(v.translation.height) { drag = v.translation.width * 0.5 } }

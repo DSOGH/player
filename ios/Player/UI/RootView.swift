@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject var app: AppModel
+    @EnvironmentObject var profiles: ProfileStore
 
     var body: some View {
         ZStack {
@@ -10,12 +11,17 @@ struct RootView: View {
                 SignInView()
             } else if !app.hasServer {
                 ServerPickerView()
+            } else if profiles.active == nil {
+                ProfilePickerView()
+                    .transition(.opacity.combined(with: .scale(scale: 1.04)))
             } else {
                 MainView()
+                    .transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.25), value: app.signedIn)
         .animation(.easeInOut(duration: 0.25), value: app.hasServer)
+        .animation(.easeInOut(duration: 0.3), value: profiles.activeId)
     }
 }
 
@@ -154,25 +160,109 @@ struct ServerPickerView: View {
 struct MainView: View {
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var app: AppModel
+    @EnvironmentObject var settings: Settings
+    @EnvironmentObject var friends: FriendsService
+    @State private var friendNotice: String?
 
     var body: some View {
-        TabView {
-            NavigationStack { HomeView() }
-                .miniPlayerInset()
-                .tabItem { Label("Home", systemImage: "house.fill") }
-            NavigationStack { LibraryView() }
-                .miniPlayerInset()
-                .tabItem { Label("Library", systemImage: "square.stack.fill") }
-            NavigationStack { SearchView() }
-                .miniPlayerInset()
-                .tabItem { Label("Search", systemImage: "magnifyingglass") }
+        GeometryReader { geo in
+            let size = geo.size
+            // foldables open (and iPads): the library and the player side by side, or player on top when tall
+            let split = settings.splitLayout && min(size.width, size.height) >= 560 && max(size.width, size.height) >= 680
+            Group {
+                if split {
+                    splitView(size)
+                } else {
+                    tabs(mini: true)
+                        .fullScreenCover(isPresented: $player.showNowPlaying) { NowPlayingView() }
+                }
+            }
         }
-        .fullScreenCover(isPresented: $player.showNowPlaying) { NowPlayingView() }
+        .ignoresSafeArea(.keyboard)
         .sheet(isPresented: $app.showSettings) { NavigationStack { SettingsView() } }
+        .sheet(item: Binding(get: { player.showNowPlaying ? nil : app.addToPlaylist }, set: { app.addToPlaylist = $0 })) { l in
+            AddToPlaylistSheet(tracks: l.tracks)
+        }
+        .sheet(item: Binding(get: { player.showNowPlaying ? nil : app.sendSong }, set: { app.sendSong = $0 })) { t in
+            SendToFriendSheet(track: t)
+        }
+        .fullScreenCover(isPresented: $app.carMode) { CarModeView() }
         .alert("Couldn’t play", isPresented: Binding(get: { player.errorText != nil }, set: { if !$0 { player.errorText = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(player.errorText ?? "")
         }
+        .alert(friendNotice ?? "", isPresented: Binding(get: { friendNotice != nil }, set: { if !$0 { friendNotice = nil } })) {
+            Button("OK", role: .cancel) {}
+        }
+        .onChange(of: app.incomingFriendCode) { code in
+            guard let code else { return }
+            app.incomingFriendCode = nil
+            Task {
+                if !friends.ready { friends.setup(name: AppModel.shared.profiles.active?.name ?? "Me") }
+                do {
+                    let f = try await friends.acceptInvite(code)
+                    friendNotice = "You and \(f.shownName) are friends now."
+                } catch {
+                    friendNotice = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func tabs(mini: Bool) -> some View {
+        TabView {
+            NavigationStack { HomeView() }
+                .modifier(MiniInset(on: mini))
+                .tabItem { Label("Home", systemImage: "house.fill") }
+            NavigationStack { SearchView() }
+                .modifier(MiniInset(on: mini))
+                .tabItem { Label("Search", systemImage: "magnifyingglass") }
+            NavigationStack { LibraryView() }
+                .modifier(MiniInset(on: mini))
+                .tabItem { Label("Your Library", systemImage: "square.stack.fill") }
+            NavigationStack { FriendsView().libraryDestinations() }
+                .modifier(MiniInset(on: mini))
+                .tabItem { Label("Friends", systemImage: "person.2.fill") }
+                .badge(friends.unread)
+        }
+    }
+
+    @ViewBuilder
+    private func splitView(_ size: CGSize) -> some View {
+        let gap = CGFloat(settings.splitGap)
+        if size.width >= size.height {
+            HStack(spacing: gap) {
+                if settings.splitSwap { playerPane } else { tabs(mini: false) }
+                if settings.splitSwap { tabs(mini: false) } else { playerPane }
+            }
+        } else {
+            VStack(spacing: gap) {
+                if settings.splitSwap { tabs(mini: false) } else { playerPane.frame(height: size.height * 0.5) }
+                if settings.splitSwap { playerPane.frame(height: size.height * 0.5) } else { tabs(mini: false) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var playerPane: some View {
+        if player.current != nil {
+            NowPlayingView(embedded: true)
+        } else {
+            VStack(spacing: 14) {
+                Image(systemName: "dial.medium.fill").font(.system(size: 54)).foregroundStyle(Theme.accent)
+                Text("Pick something to play").font(.headline)
+                Text("Or start the DJ from Home.").font(.subheadline).foregroundStyle(Theme.text2)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.card)
+        }
+    }
+}
+
+struct MiniInset: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        if on { content.miniPlayerInset() } else { content }
     }
 }

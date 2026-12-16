@@ -34,7 +34,14 @@ targets:
           NSAllowsArbitraryLoads: true
         NSLocalNetworkUsageDescription: Player connects to your Plex server on your home network.
         UIUserInterfaceStyle: Dark
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSCameraUsageDescription: Player uses the camera to scan friends’ QR codes.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.dsogh.player
+            CFBundleURLSchemes: [dsoghplayer]
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown

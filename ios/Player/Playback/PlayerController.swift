@@ -251,7 +251,7 @@ final class PlayerController: ObservableObject {
                     engine.volume = 1
                     d.play()
                     isPlaying = true
-                    library.addHistory(t)
+                    library.addHistory(t); AppModel.shared.profiles.friends.shareNowPlaying(t)
                     if mixCount == 0 { voice.intro(t, mode: settings.voice) }
                 }
                 updateNowPlaying()
@@ -426,7 +426,7 @@ final class PlayerController: ObservableObject {
         preparedFor = nil
         scrobbled = false
         playedSeconds = 0
-        if let t = current { library.addHistory(t) }
+        if let t = current { library.addHistory(t); AppModel.shared.profiles.friends.shareNowPlaying(t) }
         updateNowPlaying()
         saveQueue()
         if sleepAfterSong {
@@ -508,7 +508,7 @@ final class PlayerController: ObservableObject {
             playedSeconds = 0
             mixCount += 1
             if let t = current {
-                library.addHistory(t)
+                library.addHistory(t); AppModel.shared.profiles.friends.shareNowPlaying(t)
                 voice.afterMix(from: previousTrack, to: t, plan: nil, analysis: deck.analysis, mode: settings.voice)
             }
             updateNowPlaying()
@@ -735,6 +735,7 @@ final class PlayerController: ObservableObject {
             let reason = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             Task { @MainActor in
                 if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { self?.pause() }
+                if reason == AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue { self?.checkCar() }
             }
         }
         nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine.engine, queue: .main) { [weak self] _ in
@@ -743,6 +744,13 @@ final class PlayerController: ObservableObject {
         nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.saveQueue() }
         }
+    }
+
+    /// connected to a car (CarPlay or the car's Bluetooth): open Car mode if that's switched on
+    func checkCar() {
+        guard settings.carModeAuto else { return }
+        let car = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .carAudio }
+        if car, !AppModel.shared.carMode { AppModel.shared.carMode = true }
     }
 
     private func interruption(type: UInt?, options: UInt?) {

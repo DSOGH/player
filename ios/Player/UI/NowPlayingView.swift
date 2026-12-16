@@ -1,64 +1,124 @@
 import SwiftUI
 
 struct NowPlayingView: View {
+    /// true when it's a pane next to the library (unfolded / big screens): no dismissing
+    var embedded = false
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var settings: Settings
+    @EnvironmentObject var app: AppModel
     @Environment(\.dismiss) private var dismiss
-    @State private var sheet: Sheet?
+    @State private var booth = false
+    @State private var panel: Panel?
     @State private var dragY: CGFloat = 0
     @State private var swipeX: CGFloat = 0
     @State private var bgImage: UIImage?
+    @Namespace private var ns
 
-    enum Sheet: String, Identifiable {
-        case booth, queue, lyrics
-        var id: String { rawValue }
-    }
+    /// lyrics and the queue open inside the player (the artwork shrinks to a header)
+    enum Panel { case lyrics, queue }
 
     var body: some View {
         GeometryReader { geo in
-            VStack(spacing: 0) {
-                    Capsule().fill(.white.opacity(0.35)).frame(width: 40, height: 5).padding(.top, 8)
-                    topBar
-                    Spacer(minLength: 10)
-                    artwork(width: min(geo.size.width - 48, 380))
-                    Spacer(minLength: 16)
-                    titleRow
-                    Scrubber()
-                        .padding(.top, 14)
-                    controls
-                        .padding(.top, 6)
-                    MixChip { sheet = .booth }
-                        .padding(.top, 14)
-                    Spacer(minLength: 12)
-                    bottomBar
-                        .padding(.bottom, 8)
+            let w = geo.size.width, h = geo.size.height
+            let wide = w > h * 1.15 && h < 560      // a phone on its side: artwork left, controls right
+            Group {
+                if wide && panel == nil {
+                    HStack(spacing: 28) {
+                        artwork(width: min(h - 40, w * 0.42))
+                        VStack(spacing: 0) {
+                            topBar
+                            Spacer(minLength: 6)
+                            titleRow
+                            Scrubber().padding(.top, 10)
+                            controls
+                            MixChip { booth = true }.padding(.top, 8)
+                            Spacer(minLength: 6)
+                            bottomBar.padding(.bottom, 6)
+                        }
+                    }
+                } else {
+                    VStack(spacing: 0) {
+                        if !embedded {
+                            Capsule().fill(.white.opacity(0.35)).frame(width: 40, height: 5).padding(.top, 8)
+                        }
+                        topBar
+                        if let panel {
+                            compactHeader.padding(.top, 6)
+                            Group {
+                                switch panel {
+                                case .lyrics: LyricsPanel()
+                                case .queue: QueuePanel()
+                                }
+                            }
+                            .frame(maxHeight: .infinity)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            Scrubber().padding(.top, 6)
+                            controlRow(compact: true)
+                        } else {
+                            Spacer(minLength: 10)
+                            artwork(width: max(120, min(w - 48, h * 0.46, 420)))
+                            Spacer(minLength: 16)
+                            titleRow
+                            Scrubber().padding(.top, 14)
+                            controls.padding(.top, 6)
+                            MixChip { booth = true }.padding(.top, 14)
+                            Spacer(minLength: 12)
+                        }
+                        bottomBar.padding(.bottom, 8)
+                    }
+                }
             }
             .padding(.horizontal, 24)
             // the content is exactly the screen's size: nothing (like the blurred artwork) can widen it
-            .frame(width: geo.size.width, height: geo.size.height)
+            .frame(width: w, height: h)
             .background { background }
             .offset(y: dragY)
             .gesture(
                 DragGesture()
-                    .onChanged { v in if v.translation.height > 0, abs(v.translation.height) > abs(v.translation.width) { dragY = v.translation.height } }
+                    .onChanged { v in
+                        guard !embedded, panel == nil else { return }
+                        if v.translation.height > 0, abs(v.translation.height) > abs(v.translation.width) { dragY = v.translation.height }
+                    }
                     .onEnded { v in
+                        guard !embedded, panel == nil else { return }
                         if v.translation.height > 140 { dismiss() } else { withAnimation(.spring()) { dragY = 0 } }
                     }
             )
         }
-        .sheet(item: $sheet) { s in
-            switch s {
-            case .booth: DJBoothView().presentationDetents([.large])
-            case .queue: QueueView().presentationDetents([.medium, .large])
-            case .lyrics: LyricsView().presentationDetents([.large])
-            }
+        .sheet(isPresented: $booth) { DJBoothView().presentationDetents([.large]) }
+        .sheet(item: Binding(get: { embedded ? nil : app.addToPlaylist }, set: { app.addToPlaylist = $0 })) { l in
+            AddToPlaylistSheet(tracks: l.tracks)
+        }
+        .sheet(item: Binding(get: { embedded ? nil : app.sendSong }, set: { app.sendSong = $0 })) { t in
+            SendToFriendSheet(track: t)
         }
         .task(id: player.current?.thumb) {
             guard let thumb = player.current?.thumb, let ep = AppModel.shared.endpoint else { return }
             let img = await ImageCache.shared.image(thumb, size: 600, ep: ep)
             withAnimation(.easeInOut(duration: 0.6)) { bgImage = img }
         }
+    }
+
+    private func toggle(_ p: Panel) {
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { panel = panel == p ? nil : p }
+    }
+
+    /// small artwork + title, when lyrics or the queue are open
+    private var compactHeader: some View {
+        HStack(spacing: 12) {
+            ArtworkView(thumb: player.current?.thumb, size: 300, corner: 8)
+                .matchedGeometryEffect(id: "art", in: ns)
+                .frame(width: 56, height: 56)
+                .onTapGesture { withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { panel = nil } }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(player.current?.title ?? "").font(.headline).lineLimit(1)
+                Text(player.current?.artist ?? "").font(.subheadline).foregroundStyle(Theme.text2).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            likeButton.font(.title3)
+        }
+        .foregroundStyle(.white)
     }
 
     private var background: some View {
@@ -78,8 +138,12 @@ struct NowPlayingView: View {
 
     private var topBar: some View {
         HStack {
-            Button { dismiss() } label: {
-                Image(systemName: "chevron.down").font(.title3.weight(.semibold)).frame(width: 40, height: 40)
+            if embedded {
+                Color.clear.frame(width: 40, height: 40)
+            } else {
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.down").font(.title3.weight(.semibold)).frame(width: 40, height: 40)
+                }
             }
             Spacer()
             VStack(spacing: 1) {
@@ -90,7 +154,11 @@ struct NowPlayingView: View {
             Menu {
                 if let t = player.current {
                     Button { player.startRadio(t) } label: { Label("Start DJ Radio", systemImage: "dot.radiowaves.left.and.right") }
+                    Button { app.addToPlaylist = TrackList([t]) } label: { Label("Add to playlist", systemImage: "text.badge.plus") }
+                    Button { app.sendSong = t } label: { Label("Send to a friend", systemImage: "paperplane") }
                 }
+                Button { booth = true } label: { Label("DJ Booth", systemImage: "slider.vertical.3") }
+                Button { app.carMode = true } label: { Label("Car mode", systemImage: "car.fill") }
                 Menu {
                     Button("15 minutes") { player.setSleep(minutes: 15) }
                     Button("30 minutes") { player.setSleep(minutes: 30) }
@@ -119,6 +187,7 @@ struct NowPlayingView: View {
     private func artwork(width: CGFloat) -> some View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: !(player.isPlaying && settings.beatPulse))) { _ in
             ArtworkView(thumb: player.current?.thumb, size: 900, corner: 14)
+                .matchedGeometryEffect(id: "art", in: ns)
                 .frame(width: width, height: width)
                 .shadow(color: .black.opacity(0.5), radius: 30, y: 14)
                 .scaleEffect((player.isPlaying ? 1 : 0.86) * pulse())
@@ -157,29 +226,39 @@ struct NowPlayingView: View {
                 Text(player.current?.artist ?? "").font(.title3).foregroundStyle(Theme.text2).lineLimit(1)
             }
             Spacer()
-            if let t = player.current {
-                Button { library.toggleLike(t, ep: AppModel.shared.endpoint) } label: {
-                    Image(systemName: library.isLiked(t) ? "heart.fill" : "heart")
-                        .font(.title2)
-                        .foregroundStyle(library.isLiked(t) ? Theme.accent : .white)
-                }
-            }
+            likeButton.font(.title2)
         }
         .foregroundStyle(.white)
     }
 
-    private var controls: some View {
+    @ViewBuilder
+    private var likeButton: some View {
+        if let t = player.current {
+            Button {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.5)) { library.toggleLike(t) }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } label: {
+                Image(systemName: library.isLiked(t) ? "heart.fill" : "heart")
+                    .foregroundStyle(library.isLiked(t) ? Theme.accent : .white)
+                    .scaleEffect(library.isLiked(t) ? 1.1 : 1)
+            }
+        }
+    }
+
+    private var controls: some View { controlRow(compact: false) }
+
+    private func controlRow(compact: Bool) -> some View {
         HStack {
-            Button { player.previous() } label: { Image(systemName: "backward.fill").font(.system(size: 30)) }
+            Button { player.previous() } label: { Image(systemName: "backward.fill").font(.system(size: compact ? 24 : 30)) }
             Spacer()
             Button { player.togglePlay() } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 48))
-                    .frame(width: 80, height: 80)
+                    .font(.system(size: compact ? 36 : 48))
+                    .frame(width: compact ? 60 : 80, height: compact ? 60 : 80)
                     .contentShape(Rectangle())
             }
             Spacer()
-            Button { player.next() } label: { Image(systemName: "forward.fill").font(.system(size: 30)) }
+            Button { player.next() } label: { Image(systemName: "forward.fill").font(.system(size: compact ? 24 : 30)) }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 30)
@@ -187,16 +266,25 @@ struct NowPlayingView: View {
 
     private var bottomBar: some View {
         HStack {
-            Button { sheet = .lyrics } label: { Image(systemName: "quote.bubble").font(.title3) }
+            panelButton(.lyrics, "quote.bubble")
             Spacer()
-            Button { sheet = .booth } label: { Image(systemName: "waveform").font(.title3) }
+            Button { booth = true } label: { Image(systemName: "waveform").font(.title3).frame(width: 40, height: 34) }
             Spacer()
             AirPlayButton().frame(width: 34, height: 34)
             Spacer()
-            Button { sheet = .queue } label: { Image(systemName: "list.bullet").font(.title3) }
+            panelButton(.queue, "list.bullet")
         }
         .foregroundStyle(.white.opacity(0.85))
         .padding(.horizontal, 20)
+    }
+
+    private func panelButton(_ p: Panel, _ icon: String) -> some View {
+        Button { toggle(p) } label: {
+            Image(systemName: panel == p ? icon.replacingOccurrences(of: "bubble", with: "bubble.fill") : icon)
+                .font(.title3)
+                .frame(width: 40, height: 34)
+                .background(panel == p ? Color.white.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        }
     }
 }
 

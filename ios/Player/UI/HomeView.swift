@@ -12,6 +12,9 @@ enum Route: Hashable {
     case genres
     case genre(String)
     case history
+    case userPlaylist(String)
+    case friends
+    case chat(String)
 }
 
 extension View {
@@ -22,13 +25,16 @@ extension View {
             case .artist(let a): ArtistDetailView(artist: a)
             case .playlist(let p): PlaylistDetailView(playlist: p)
             case .songs: SongsView(title: "Songs", source: .all)
-            case .liked: SongsView(title: "Loved", source: .liked)
+            case .liked: LikedSongsView()
             case .history: SongsView(title: "History", source: .history)
             case .genre(let g): SongsView(title: g, source: .genre(g))
             case .albums: AlbumsView()
             case .artists: ArtistsView()
             case .playlists: PlaylistsView()
             case .genres: GenresView()
+            case .userPlaylist(let id): UserPlaylistView(id: id)
+            case .friends: FriendsView()
+            case .chat(let id): ChatView(friendId: id)
             }
         }
     }
@@ -64,6 +70,8 @@ struct HomeView: View {
                     }
                     .padding(.horizontal)
                 }
+                QuickGrid()
+                    .padding(.horizontal)
                 DJCard()
                     .padding(.horizontal)
 
@@ -142,6 +150,7 @@ struct HomeView: View {
         .background(Theme.bg)
         .navigationTitle(greeting)
         .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) { ProfileButton() }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button { app.showSettings = true } label: { Image(systemName: "gearshape.fill") }
             }
@@ -254,5 +263,50 @@ struct DJCard: View {
             in: RoundedRectangle(cornerRadius: 20, style: .continuous)
         )
         .shadow(color: Theme.accent.opacity(0.35), radius: 20, y: 8)
+    }
+}
+
+
+/// Spotify-style shortcuts at the top of Home: Liked Songs and your playlists
+struct QuickGrid: View {
+    @EnvironmentObject var library: LibraryStore
+
+    private struct Item: Identifiable {
+        let id: String
+        let title: String
+        let route: Route
+        let art: AnyView
+    }
+
+    private var items: [Item] {
+        var out = [Item(id: "liked", title: "Liked Songs", route: .liked, art: AnyView(LikedArt(size: 54)))]
+        for p in library.userPlaylists.prefix(5) {
+            out.append(Item(id: p.id, title: p.name, route: .userPlaylist(p.id), art: AnyView(PlaylistMosaic(tracks: library.tracks(in: p), size: 54))))
+        }
+        for p in library.playlists.prefix(max(0, 6 - out.count)) {
+            out.append(Item(id: p.id, title: p.title, route: .playlist(p), art: AnyView(ArtworkView(thumb: p.thumb, size: 160, corner: 0).frame(width: 54, height: 54))))
+        }
+        if out.count % 2 == 1 { out.append(Item(id: "history", title: "Recently played", route: .history, art: AnyView(
+            Rectangle().fill(Theme.card2).overlay(Image(systemName: "clock.arrow.circlepath").foregroundStyle(Theme.accent)).frame(width: 54, height: 54)))) }
+        return out
+    }
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+            ForEach(items) { it in
+                NavigationLink(value: it.route) {
+                    HStack(spacing: 10) {
+                        it.art
+                        Text(it.title).font(.footnote.weight(.bold)).lineLimit(2).multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(height: 54)
+                    .background(Theme.card2, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 }

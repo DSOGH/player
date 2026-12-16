@@ -2,7 +2,9 @@ import SwiftUI
 
 @main
 struct PlayerApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var app = AppModel.shared
+    @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
@@ -11,9 +13,48 @@ struct PlayerApp: App {
                 .environmentObject(app.player)
                 .environmentObject(app.player.clock)
                 .environmentObject(app.library)
+                .environmentObject(app.profiles)
+                .environmentObject(app.profiles.friends)
                 .environmentObject(Settings.shared)
                 .preferredColorScheme(.dark)
                 .tint(Theme.accent)
+                .onOpenURL { url in
+                    // dsoghplayer://friend/<code>, or a website friend link
+                    let s = url.absoluteString
+                    if FriendsService.parseCode(s) != nil { app.incomingFriendCode = s }
+                }
+                .onChange(of: app.carMode) { _ in AppDelegate.refreshOrientation() }
+        }
+        .onChange(of: phase) { p in
+            switch p {
+            case .background:
+                app.profiles.pushNow()
+            case .active:
+                Task { await app.profiles.pull() }
+                app.player.checkCar()
+            default:
+                break
+            }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    /// a normal phone stays upright (except in Car mode); an unfolded / big screen turns any way
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        if UIDevice.current.userInterfaceIdiom == .pad { return .all }
+        let b = window?.windowScene?.screen.bounds ?? window?.bounds ?? .zero
+        if min(b.width, b.height) >= 560 { return .allButUpsideDown }
+        return AppModel.shared.carMode ? .allButUpsideDown : .portrait
+    }
+
+    static func refreshOrientation() {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let ws = scene as? UIWindowScene else { continue }
+            for w in ws.windows { w.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations() }
+            if !AppModel.shared.carMode, min(ws.screen.bounds.width, ws.screen.bounds.height) < 560 {
+                ws.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+            }
         }
     }
 }

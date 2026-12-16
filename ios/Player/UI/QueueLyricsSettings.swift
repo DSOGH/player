@@ -1,53 +1,51 @@
 import AVFoundation
 import SwiftUI
 
-struct QueueView: View {
+/// The queue, inside the player
+struct QueuePanel: View {
     @EnvironmentObject var player: PlayerController
-    @Environment(\.dismiss) private var dismiss
+    @State private var editing = false
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Up next").font(.headline)
+                    if !player.playingFrom.isEmpty {
+                        Text("From \(player.playingFrom)").font(.caption).foregroundStyle(Theme.text2).lineLimit(1)
+                    }
+                }
+                Spacer()
+                Button { Task { await player.djOrderQueue() } } label: { Image(systemName: "wand.and.stars") }
+                    .disabled(player.djOrdering != nil)
+                Button { player.shuffleUpNext() } label: { Image(systemName: "shuffle") }.padding(.leading, 14)
+                Button(editing ? "Done" : "Edit") { withAnimation { editing.toggle() } }
+                    .font(.subheadline.weight(.semibold)).padding(.leading, 14)
+            }
+            .foregroundStyle(.white)
+            .padding(.vertical, 10)
+            if let d = player.djOrdering {
+                HStack { ProgressView(); Text(d).font(.footnote).foregroundStyle(Theme.text2) }.padding(.bottom, 6)
+            }
             List {
-                if let t = player.current {
-                    Section("Now playing") {
-                        TrackRow(track: t).listRowBackground(Theme.card)
-                    }
+                ForEach(Array(player.upNext.enumerated()), id: \.offset) { i, t in
+                    Button { player.jump(toUpNext: i) } label: { TrackRow(track: t) }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                 }
-                Section {
-                    if let d = player.djOrdering {
-                        HStack { ProgressView(); Text(d).font(.footnote).foregroundStyle(Theme.text2) }.listRowBackground(Theme.card)
-                    }
-                    ForEach(Array(player.upNext.enumerated()), id: \.offset) { i, t in
-                        Button { player.jump(toUpNext: i) } label: { TrackRow(track: t) }
-                            .buttonStyle(.plain)
-                            .listRowBackground(Theme.card)
-                    }
-                    .onDelete { player.removeUpNext(at: $0) }
-                    .onMove { player.moveUpNext(from: $0, to: $1) }
-                } header: {
-                    HStack {
-                        Text("Up next")
-                        Spacer()
-                        Button { Task { await player.djOrderQueue() } } label: { Label("DJ Order", systemImage: "wand.and.stars") }
-                            .disabled(player.djOrdering != nil)
-                        Button { player.shuffleUpNext() } label: { Image(systemName: "shuffle") }
-                            .padding(.leading, 8)
-                    }
-                    .font(.footnote.weight(.semibold))
-                    .textCase(nil)
+                .onDelete { player.removeUpNext(at: $0) }
+                .onMove { player.moveUpNext(from: $0, to: $1) }
+                if player.upNext.isEmpty {
+                    Text("Nothing queued. The DJ keeps similar music going.").font(.footnote).foregroundStyle(Theme.text2)
+                        .listRowBackground(Color.clear)
+                } else if editing {
+                    Button("Clear up next", role: .destructive) { player.clearUpNext() }.listRowBackground(Color.clear)
                 }
             }
+            .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .background(Theme.bg)
-            .navigationTitle("Queue")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) { EditButton() }
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-                ToolbarItem(placement: .bottomBar) {
-                    Button("Clear up next", role: .destructive) { player.clearUpNext() }.disabled(player.upNext.isEmpty)
-                }
-            }
+            .environment(\.editMode, .constant(editing ? .active : .inactive))
         }
     }
 }
@@ -87,13 +85,14 @@ enum LRC {
     }
 }
 
-struct LyricsView: View {
+/// Lyrics, inside the player: the current line lights up and stays in the middle
+struct LyricsPanel: View {
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var clock: PlaybackClock
-    @Environment(\.dismiss) private var dismiss
     @State private var lines: [LyricLine] = []
     @State private var loading = true
     @State private var loadedFor: String?
+    @State private var userScrolled = false
 
     private var synced: Bool { lines.contains { $0.time != nil } }
     private var currentLine: Int? {
@@ -102,43 +101,60 @@ struct LyricsView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        if loading {
-                            ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
-                        } else if lines.isEmpty {
-                            Text("No lyrics for this song.").foregroundStyle(Theme.text2).frame(maxWidth: .infinity).padding(.top, 60)
-                        }
-                        ForEach(lines) { l in
-                            Text(l.text.isEmpty ? "♪" : l.text)
-                                .font(.system(size: synced ? 26 : 19, weight: .bold))
-                                .foregroundStyle(!synced ? Color.white.opacity(0.85) : (currentLine == l.id ? Color.white : Color.white.opacity(0.3)))
-                                .scaleEffect(currentLine == l.id ? 1.0 : 0.97, anchor: .leading)
-                                .animation(.easeOut(duration: 0.25), value: currentLine)
-                                .id(l.id)
-                                .onTapGesture { if let t = l.time { player.seek(to: t) } }
-                        }
+        ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 20) {
+                    Color.clear.frame(height: 30)
+                    if loading {
+                        ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+                    } else if lines.isEmpty {
+                        Text("No lyrics for this song.").foregroundStyle(Theme.text2).frame(maxWidth: .infinity).padding(.top, 40)
                     }
-                    .padding(24)
-                }
-                .onChange(of: currentLine) { i in
-                    if let i { withAnimation(.easeInOut(duration: 0.4)) { proxy.scrollTo(i, anchor: .center) } }
+                    ForEach(lines) { l in
+                        let on = currentLine == l.id
+                        let past = (currentLine ?? -1) > l.id
+                        Text(l.text.isEmpty ? "♪" : l.text)
+                            .font(.system(size: synced ? 28 : 20, weight: .bold))
+                            .foregroundStyle(!synced ? Color.white.opacity(0.88) : (on ? Color.white : Color.white.opacity(past ? 0.42 : 0.3)))
+                            .blur(radius: synced && !on && !userScrolled ? 0.6 : 0)
+                            .scaleEffect(on ? 1.0 : 0.96, anchor: .leading)
+                            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: currentLine)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id(l.id)
+                            .onTapGesture { if let t = l.time { player.seek(to: t); userScrolled = false } }
+                    }
+                    Color.clear.frame(height: 120)
                 }
             }
-            .background(LinearGradient(colors: [Theme.accent.opacity(0.35), Theme.bg], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
-            .navigationTitle(player.current?.title ?? "Lyrics")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .task(id: player.current?.id) { await load() }
+            .simultaneousGesture(DragGesture().onChanged { _ in userScrolled = true })
+            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.08),
+                                         .init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
+                                 startPoint: .top, endPoint: .bottom))
+            .onChange(of: currentLine) { i in
+                guard let i, !userScrolled else { return }
+                withAnimation(.easeInOut(duration: 0.45)) { proxy.scrollTo(i, anchor: UnitPoint(x: 0, y: 0.35)) }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if userScrolled, synced {
+                    Button {
+                        userScrolled = false
+                        if let i = currentLine { withAnimation { proxy.scrollTo(i, anchor: UnitPoint(x: 0, y: 0.35)) } }
+                    } label: {
+                        Label("Back to the song", systemImage: "arrow.down.to.line").font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12).padding(.vertical, 8).background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .padding(8)
+                }
+            }
         }
+        .task(id: player.current?.id) { await load() }
     }
 
     private func load() async {
         guard let t = player.current, loadedFor != t.id else { return }
         loading = true
         lines = []
+        userScrolled = false
         var text: String?
         if let ep = AppModel.shared.endpoint { text = await PlexAPI.lyrics(ep, key: t.id) }
         if text == nil { text = await PlexAPI.lrclib(t) }
@@ -155,6 +171,7 @@ struct SettingsView: View {
     @EnvironmentObject var app: AppModel
     @EnvironmentObject var settings: Settings
     @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var profiles: ProfileStore
     @Environment(\.dismiss) private var dismiss
     @State private var cacheSize: Int64 = 0
 
@@ -177,6 +194,11 @@ struct SettingsView: View {
                         }
                     }
                     Toggle("Keep albums gapless", isOn: $settings.gaplessAlbums)
+                    Toggle("Key lock", isOn: $settings.keyLock)
+                    Text(settings.keyLock
+                         ? "Keeps each song's key when the tempo changes. Costs a little sound quality during mixes."
+                         : "Tempo changes work like a turntable (cleanest sound). A few percent of pitch change is barely noticeable.")
+                        .font(.caption).foregroundStyle(Theme.text2)
                 }
                 if settings.transition == .crossfade {
                     VStack(alignment: .leading) {
@@ -218,6 +240,52 @@ struct SettingsView: View {
                     EQSliders()
                 }
                 Toggle("Artwork pulses with the beat", isOn: $settings.beatPulse)
+            }
+
+            Section {
+                if let p = profiles.active {
+                    HStack(spacing: 12) {
+                        ProfileAvatar(initial: p.initial, colors: p.gradient, size: 40)
+                        VStack(alignment: .leading) {
+                            Text(p.name).font(.headline)
+                            Text(cloudLine).font(.caption).foregroundStyle(Theme.text2)
+                        }
+                    }
+                    Button("Switch profile") { dismiss(); profiles.switchProfile() }
+                }
+                Toggle("Keep profiles on Plex", isOn: $settings.cloudSync)
+                Button(profiles.cloudBusy ? "Saving…" : "Sync profile now") { Task { await profiles.sync() } }
+                    .disabled(profiles.cloudBusy)
+            } header: {
+                Text("Profile")
+            } footer: {
+                Text("Likes, your playlists and friends are kept in a playlist called “Player sync” on your Plex server, the same place the Player website keeps them — so you can sign in to your profile on your PC too.")
+            }
+
+            Section {
+                Toggle("Show friends what I’m playing", isOn: $settings.shareNowPlaying)
+                TextField("Relay", text: $settings.friendRelay).autocorrectionDisabled().textInputAutocapitalization(.never).font(.footnote)
+            } header: {
+                Text("Friends")
+            } footer: {
+                Text("Messages are end-to-end encrypted and pass through a ntfy relay (ntfy.sh unless you change it — use the same one as the website).")
+            }
+
+            Section {
+                Toggle("Side by side on big screens", isOn: $settings.splitLayout)
+                if settings.splitLayout {
+                    Toggle("Player first", isOn: $settings.splitSwap)
+                    VStack(alignment: .leading) {
+                        Text("Space for the fold: \(Int(settings.splitGap)) pt")
+                        Slider(value: $settings.splitGap, in: 0...60, step: 2)
+                    }
+                }
+                Toggle("Car mode when connected to a car", isOn: $settings.carModeAuto)
+                Button("Open Car mode") { dismiss(); app.carMode = true }
+            } header: {
+                Text("Screens")
+            } footer: {
+                Text("On a foldable opened up (or an iPad) the library and the player sit side by side; folded, it’s the normal phone layout. iOS doesn’t tell apps where the fold is, so the split is in the middle — add space if the crease covers something. A full CarPlay app needs an Apple permission that sideloaded apps can’t get, so CarPlay shows Player in its Now Playing screen, and Car mode is on the phone.")
             }
 
             Section("Plex") {
@@ -267,6 +335,13 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         .task { cacheSize = await TrackCache.shared.sizeOnDisk() }
+    }
+
+    private var cloudLine: String {
+        if let e = profiles.cloudError { return e }
+        if profiles.cloudBusy { return "Saving to Plex…" }
+        if let d = profiles.lastSaved { return "Saved to Plex \(d.formatted(.relative(presentation: .named)))" }
+        return settings.cloudSync ? "Kept on your Plex server" : "Only on this iPhone"
     }
 }
 

@@ -1,0 +1,599 @@
+import CryptoKit
+import Foundation
+import UIKit
+
+/// Friends & chat, compatible with the Player website. Messages are tiny encrypted notes passed through a
+/// ntfy relay (ntfy.sh by default), which keeps them for a few hours; chats live on each device.
+/// Each friendship has its own AES-256 key that only the two of you know (it travels in the invite code).
+@MainActor
+final class FriendsService: ObservableObject {
+    @Published private(set) var me: FriendMe?
+    @Published private(set) var list: [Friend] = []
+    @Published private(set) var pending: [PendingInvite] = []
+    @Published private(set) var removed: [String: Double] = [:]
+    @Published private(set) var chats: [String: [ChatMessage]] = [:]
+    /// the chat on screen (its messages aren't counted as unread)
+    @Published var viewing: String? { didSet { if let v = viewing { markRead(v) }; restartPolling() } }
+
+    var onChange: (() -> Void)?
+    var onCloudPing: (() -> Void)?
+
+    private var keys: [String: SymmetricKey] = [:]
+    private var selfKids: Set<String> = []
+    private var profileId: String?
+    private var pollTask: Task<Void, Never>?
+    private var selfTimer: Task<Void, Never>?
+    private var sig = ""
+    private var fromSelf = false
+    private var npSent: (id: String, at: Date)?
+
+    var ready: Bool { me != nil }
+    var unread: Int { list.reduce(0) { $0 + ($1.unread ?? 0) } }
+    var ids: [String] { me.map { [$0.id] + ($0.alts ?? []) } ?? [] }
+    private var relay: String { Settings.shared.relayBase }
+    static let site = "https://dsogh.github.io/player/"
+
+    private static func topic(_ id: String) -> String { "plyr_\(id)" }
+    private static func npTopic(_ id: String) -> String { "plyr_\(id)_np" }
+    private static func selfTopic(_ id: String) -> String { "plyr_\(id)_s" }
+    private var inbox: String { ids.flatMap { [Self.topic($0), Self.npTopic($0), Self.selfTopic($0)] }.joined(separator: ",") }
+
+    // MARK: - files
+
+    private func stateURL(_ id: String) -> URL { FileManager.appSupport.appendingPathComponent("friends-\(id).json") }
+    private func chatsURL(_ id: String) -> URL { FileManager.appSupport.appendingPathComponent("chats-\(id).json") }
+
+    func load(profileId id: String) {
+        unload()
+        profileId = id
+        let st = (try? Data(contentsOf: stateURL(id))).flatMap { try? JSONDecoder().decode(FriendsState.self, from: $0) } ?? FriendsState()
+        me = st.me
+        list = st.list
+        pending = st.pending
+        removed = st.removed
+        chats = (try? Data(contentsOf: chatsURL(id))).flatMap { try? JSONDecoder().decode([String: [ChatMessage]].self, from: $0) } ?? [:]
+        rebuildKeys()
+        sig = friendsSig()
+        restartPolling()
+    }
+
+    func unload() {
+        pollTask?.cancel()
+        pollTask = nil
+        profileId = nil
+        me = nil
+        list = []
+        pending = []
+        removed = [:]
+        chats = [:]
+        keys = [:]
+        selfKids = []
+    }
+
+    func deleteFiles(profileId id: String) {
+        try? FileManager.default.removeItem(at: stateURL(id))
+        try? FileManager.default.removeItem(at: chatsURL(id))
+    }
+
+    private func persist() {
+        guard let id = profileId else { return }
+        let st = FriendsState(me: me, list: list, pending: pending, removed: removed)
+        if let d = try? JSONEncoder().encode(st) { try? d.write(to: stateURL(id), options: .atomic) }
+    }
+
+    private func persistChats() {
+        guard let id = profileId else { return }
+        let c = chats, url = chatsURL(id)
+        Task.detached(priority: .utility) {
+            if let d = try? JSONEncoder().encode(c) { try? d.write(to: url, options: .atomic) }
+        }
+    }
+
+    /// saved, and your other devices hear about friends added / renamed / removed
+    private func save() {
+        persist()
+        onChange?()
+        let s = friendsSig()
+        if s != sig, !fromSelf, me != nil {
+            sig = s
+            selfTimer?.cancel()
+            selfTimer = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                guard let self, !Task.isCancelled else { return }
+                self.selfSend(["type": "friends", "list": self.sharedList(), "pending": self.pendingJSON(), "removed": self.removed])
+            }
+        }
+    }
+
+    private func sharedList() -> [JSONDict] {
+        list.compactMap { f in
+            var c = f
+            c.unread = nil
+            c.np = nil
+            c.npAt = nil
+            return JSONTools.dict(c)
+        }
+    }
+
+    private func pendingJSON() -> [JSONDict] { pending.compactMap { JSONTools.dict($0) } }
+
+    private func friendsSig() -> String {
+        let a = list.map { "\($0.id)|\($0.kid)|\($0.nick ?? "")|\($0.name)" }.joined(separator: ",")
+        return a + "#" + pending.map(\.kid).joined(separator: ",") + "#" + removed.keys.sorted().joined(separator: ",")
+    }
+
+    // MARK: - keys
+
+    static func keyId(_ raw: Data) -> String { Codec.b64u(Data(SHA256.hash(data: raw)).prefix(6)) }
+
+    private func rebuildKeys() {
+        keys = [:]
+        selfKids = []
+        for f in list { addKey(f.key) }
+        for p in pending { addKey(p.key) }
+        ensureSelf()
+    }
+
+    @discardableResult
+    private func addKey(_ b64: String) -> String? {
+        guard let raw = Codec.unb64u(b64), raw.count == 32 else { return nil }
+        let kid = Self.keyId(raw)
+        keys[kid] = SymmetricKey(data: raw)
+        return kid
+    }
+
+    private func ensureSelf() {
+        guard var m = me else { return }
+        if m.selfKey == nil {
+            m.selfKey = Codec.b64u(Codec.randomBytes(32))
+            me = m
+            persist()
+        }
+        for k in [m.selfKey].compactMap({ $0 }) + (m.altSelf ?? []) {
+            if let kid = addKey(k) { selfKids.insert(kid) }
+        }
+    }
+
+    // MARK: - you
+
+    func setup(name: String) {
+        if me == nil {
+            me = FriendMe(id: Codec.b64u(Codec.randomBytes(18)), name: nil, since: Date().timeIntervalSince1970 * 1000,
+                          last: "all", selfKey: Codec.b64u(Codec.randomBytes(32)))
+        }
+        renameMe(name)
+        ensureSelf()
+        persist()
+        onChange?()
+        restartPolling()
+    }
+
+    func renameMe(_ name: String) {
+        guard var m = me else { return }
+        let n = String((name.isEmpty ? "Me" : name).prefix(40))
+        let changed = m.name != nil && m.name != n
+        m.name = n
+        me = m
+        persist()
+        if changed { for f in list { Task { await send(f, ["type": "profile", "name": n], store: false) } } }
+    }
+
+    // MARK: - invites
+
+    /// "<my inbox id>.<friendship key>.<my name>" — as a link, a QR code or plain text
+    func createInvite() -> (code: String, link: String)? {
+        guard let m = me else { return nil }
+        let raw = Codec.randomBytes(32)
+        let key = Codec.b64u(raw)
+        let kid = Self.keyId(raw)
+        pending.append(PendingInvite(key: key, kid: kid, at: Date().timeIntervalSince1970 * 1000, via: m.id))
+        if pending.count > 12 { pending.removeFirst(pending.count - 12) }
+        keys[kid] = SymmetricKey(data: raw)
+        save()
+        let name = (m.name ?? "Friend").addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.!~*'()"))) ?? ""
+        let code = "\(m.id).\(key).\(name)"
+        return (code, Self.site + "#/friend/" + code)
+    }
+
+    static func parseCode(_ s: String) -> (id: String, key: String, name: String)? {
+        var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        // a website link (…#/friend/<code>) or an app link (dsoghplayer://friend/<code>)
+        if let r = t.range(of: "friend/", options: .backwards) { t = String(t[r.upperBound...]) }
+        guard let re = try? NSRegularExpression(pattern: "^([A-Za-z0-9_-]{16,40})\\.([A-Za-z0-9_-]{40,46})\\.?(.*)$", options: [.dotMatchesLineSeparators]),
+              let m = re.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)),
+              let r1 = Range(m.range(at: 1), in: t), let r2 = Range(m.range(at: 2), in: t) else { return nil }
+        var name = "Friend"
+        if let r3 = Range(m.range(at: 3), in: t), !t[r3].isEmpty { name = String(t[r3]).removingPercentEncoding ?? String(t[r3]) }
+        return (String(t[r1]), String(t[r2]), String(name.prefix(40)))
+    }
+
+    enum InviteError: LocalizedError {
+        case invalid, own, notReady
+        var errorDescription: String? {
+            switch self {
+            case .invalid: return "That isn’t a valid friend code."
+            case .own: return "That’s your own code."
+            case .notReady: return "Set up your friends profile first."
+            }
+        }
+    }
+
+    @discardableResult
+    func acceptInvite(_ code: String) async throws -> Friend {
+        guard let c = Self.parseCode(code) else { throw InviteError.invalid }
+        guard let m = me else { throw InviteError.notReady }
+        if ids.contains(c.id) { throw InviteError.own }
+        guard let raw = Codec.unb64u(c.key), raw.count == 32 else { throw InviteError.invalid }
+        let kid = Self.keyId(raw)
+        var f: Friend
+        if let i = list.firstIndex(where: { $0.id == c.id }) {
+            list[i].key = c.key
+            list[i].kid = kid
+            list[i].name = c.name
+            f = list[i]
+        } else {
+            f = Friend(id: c.id, name: c.name, key: c.key, kid: kid, color: FriendColors.forId(c.id),
+                       added: Date().timeIntervalSince1970 * 1000, via: m.id, unread: 0)
+            list.append(f)
+            removed[c.id] = nil
+        }
+        keys[kid] = SymmetricKey(data: raw)
+        save()
+        // tell them who we are (encrypted with the key from their invite)
+        await send(f, ["type": "hello", "from": f.via ?? m.id, "name": m.name ?? "Friend"], store: false)
+        return f
+    }
+
+    func remove(_ id: String) {
+        removed[id] = Date().timeIntervalSince1970 * 1000
+        list.removeAll { $0.id == id }
+        chats[id] = nil
+        persistChats()
+        save()
+    }
+
+    func setNickname(_ id: String, _ nick: String) {
+        guard let i = list.firstIndex(where: { $0.id == id }) else { return }
+        let n = nick.trimmingCharacters(in: .whitespaces)
+        list[i].nick = n.isEmpty ? nil : String(n.prefix(40))
+        save()
+    }
+
+    func markRead(_ id: String) {
+        guard let i = list.firstIndex(where: { $0.id == id }), (list[i].unread ?? 0) > 0 else { return }
+        list[i].unread = 0
+        persist()
+    }
+
+    // MARK: - sending
+
+    private func seal(_ obj: JSONDict, kid: String) -> String? {
+        guard let key = keys[kid], let plain = JSONTools.data(obj) else { return nil }
+        let iv = Codec.randomBytes(12)
+        guard let nonce = try? AES.GCM.Nonce(data: iv), let box = try? AES.GCM.seal(plain, using: key, nonce: nonce) else { return nil }
+        let env: JSONDict = ["v": 1, "k": kid, "iv": Codec.b64u(iv), "c": Codec.b64u(box.ciphertext + box.tag)]
+        return JSONTools.data(env).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    private func open(_ env: JSONDict) -> (JSONDict, String)? {
+        guard let kid = env.string("k"), let key = keys[kid], let iv = env.string("iv").flatMap(Codec.unb64u),
+              let c = env.string("c").flatMap(Codec.unb64u), c.count > 16,
+              let nonce = try? AES.GCM.Nonce(data: iv),
+              let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: c.prefix(c.count - 16), tag: c.suffix(16)),
+              let plain = try? AES.GCM.open(box, using: key), let msg = JSONTools.parse(plain) else { return nil }
+        return (msg, kid)
+    }
+
+    private func post(_ topic: String, _ body: String, cache: Bool) async -> Bool {
+        guard let url = URL(string: "\(relay)/\(topic)") else { return false }
+        var r = URLRequest(url: url, timeoutInterval: 15)
+        r.httpMethod = "POST"
+        r.httpBody = Data(body.utf8)
+        if cache { r.setValue("yes", forHTTPHeaderField: "X-Cache") }
+        guard let res = try? await URLSession.shared.data(for: r) else { return false }
+        return ((res.1 as? HTTPURLResponse)?.statusCode ?? 0) < 300
+    }
+
+    @discardableResult
+    func send(_ f: Friend, _ body: JSONDict, store: Bool = true) async -> ChatMessage? {
+        guard let m = me else { return nil }
+        var msg: JSONDict = ["mid": Codec.b64u(Codec.randomBytes(9)), "at": Date().timeIntervalSince1970 * 1000, "from": f.via ?? m.id]
+        for (k, v) in body { msg[k] = v }
+        var stored = JSONTools.decode(ChatMessage.self, msg)
+        if store, var s = stored {
+            s.state = "sending"
+            stored = s
+            add(s, to: f.id)
+        }
+        let type = msg.string("type") ?? ""
+        let topic = type == "np" || type == "profile" ? Self.npTopic(f.id) : Self.topic(f.id)
+        let ok: Bool
+        if let env = seal(msg, kid: f.kid) { ok = await post(topic, env, cache: true) } else { ok = false }
+        if store, var s = stored {
+            s.state = ok ? "sent" : "failed"
+            replace(s, in: f.id)
+            if ok {
+                var copy = msg
+                copy["state"] = nil
+                selfSend(["type": "sent", "to": f.id, "m": copy]) // shows in this chat on your other devices
+            }
+            return s
+        }
+        return stored
+    }
+
+    func sendText(_ f: Friend, _ text: String) {
+        Task { await send(f, ["type": "text", "text": String(text.prefix(2000))]) }
+    }
+
+    func sendSong(_ f: Friend, _ t: Track, at: Double = 0, note: String = "") {
+        let song: JSONDict = ["title": t.title, "artist": t.artist, "album": t.album, "year": t.year,
+                              "duration": Int(t.duration.rounded()), "at": max(0, Int(at.rounded()))]
+        Task { await send(f, ["type": "song", "note": String(note.prefix(500)), "song": song]) }
+    }
+
+    func retry(_ fid: String, _ mid: String) {
+        guard let f = list.first(where: { $0.id == fid }), var h = chats[fid], let i = h.firstIndex(where: { $0.mid == mid }) else { return }
+        let m = h.remove(at: i)
+        chats[fid] = h
+        var body: JSONDict = ["type": m.type]
+        if let t = m.text { body["text"] = t }
+        if let n = m.note { body["note"] = n }
+        if let s = m.song, let d = JSONTools.dict(s) { body["song"] = d }
+        Task { await send(f, body) }
+    }
+
+    /// "listening to" for your friends (only if it's switched on)
+    func shareNowPlaying(_ t: Track) {
+        guard me != nil, Settings.shared.shareNowPlaying, !list.isEmpty else { return }
+        if let s = npSent, s.id == t.id, Date().timeIntervalSince(s.at) < 20 { return }
+        npSent = (t.id, Date())
+        for f in list { Task { await send(f, ["type": "np", "title": t.title, "artist": t.artist], store: false) } }
+    }
+
+    /// to your own other devices (website, other phones), encrypted with a key only your account has
+    func selfSend(_ body: JSONDict) {
+        guard let m = me, let sk = m.selfKey, let raw = Codec.unb64u(sk) else { return }
+        let kid = Self.keyId(raw)
+        if keys[kid] == nil { keys[kid] = SymmetricKey(data: raw) }
+        var msg = body
+        msg["dev"] = Device.id
+        msg["at"] = Date().timeIntervalSince1970 * 1000
+        guard let env = seal(msg, kid: kid) else { return }
+        let topic = Self.selfTopic(m.id)
+        Task { _ = await post(topic, env, cache: false) }
+    }
+
+    // MARK: - chats
+
+    private func add(_ m: ChatMessage, to id: String) {
+        var h = chats[id] ?? []
+        guard !h.contains(where: { $0.mid == m.mid }) else { return }
+        h.append(m)
+        h.sort { $0.at < $1.at }
+        if h.count > 800 { h.removeFirst(h.count - 800) }
+        chats[id] = h
+        persistChats()
+    }
+
+    private func replace(_ m: ChatMessage, in id: String) {
+        guard var h = chats[id], let i = h.firstIndex(where: { $0.mid == m.mid }) else { return }
+        h[i] = m
+        chats[id] = h
+        persistChats()
+    }
+
+    /// find a song someone sent in your library
+    func match(_ s: SharedSong, in library: LibraryStore) -> Track? {
+        func norm(_ x: String?) -> String {
+            (x ?? "").lowercased()
+                .replacingOccurrences(of: "\\(.*?\\)|\\[.*?\\]", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "[^a-z0-9]+", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
+        }
+        let nt = norm(s.title), na = norm(s.artist)
+        var best: Track?, bestScore = 0
+        for t in library.tracks where norm(t.title) == nt {
+            var sc = 1
+            let ta = norm(t.artist)
+            if ta == na { sc += 3 } else if ta.contains(na) || na.contains(ta) { sc += 2 }
+            if let al = s.album, norm(t.album) == norm(al) { sc += 1 }
+            if let d = s.duration, abs(t.duration - d) < 3 { sc += 1 }
+            if sc > bestScore { bestScore = sc; best = t }
+        }
+        return bestScore >= 3 ? best : nil
+    }
+
+    // MARK: - receiving
+
+    private func restartPolling() {
+        pollTask?.cancel()
+        guard me != nil else { return }
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if UIApplication.shared.applicationState != .background { await self.poll() }
+                let wait: UInt64 = self.viewing != nil ? 3 : 15
+                try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
+            }
+        }
+    }
+
+    func poll() async {
+        guard let m = me, !inbox.isEmpty else { return }
+        let since = (m.last.flatMap { $0 == "all" ? nil : $0 }) ?? "12h"
+        var c = URLComponents(string: "\(relay)/\(inbox)/json")
+        c?.queryItems = [URLQueryItem(name: "poll", value: "1"), URLQueryItem(name: "since", value: since)]
+        guard let url = c?.url, let res = try? await URLSession.shared.data(from: url),
+              ((res.1 as? HTTPURLResponse)?.statusCode ?? 0) == 200,
+              let text = String(data: res.0, encoding: .utf8) else { return }
+        for line in text.split(separator: "\n") {
+            guard let evt = JSONTools.parse(Data(line.utf8)) else { continue }
+            await handle(evt)
+        }
+    }
+
+    private func handle(_ evt: JSONDict) async {
+        guard evt.string("event") == "message", let body = evt.string("message") else { return }
+        if let id = evt.string("id"), var m = me {
+            m.last = id
+            me = m
+            persist()
+        }
+        guard let env = JSONTools.parse(Data(body.utf8)), let opened = open(env) else { return }
+        let msg = opened.0, kid = opened.1
+        if selfKids.contains(kid) { handleSelf(msg); return }
+        let from = msg.string("from") ?? ""
+        let type = msg.string("type") ?? ""
+        if type == "hello" {
+            // someone accepted one of my invites
+            let name = String((msg.string("name") ?? "Friend").prefix(40))
+            if let i = list.firstIndex(where: { $0.id == from }) {
+                list[i].name = name
+                save()
+            } else if let inv = pending.first(where: { $0.kid == kid }), !from.isEmpty {
+                list.append(Friend(id: from, name: name, key: inv.key, kid: inv.kid, color: FriendColors.forId(from),
+                                   added: Date().timeIntervalSince1970 * 1000, via: inv.via ?? me?.id, unread: 0))
+                removed[from] = nil
+                save()
+            }
+            return
+        }
+        guard let i = list.firstIndex(where: { $0.id == from }), list[i].kid == kid else { return }
+        switch type {
+        case "np":
+            list[i].np = NowPlayingStatus(title: msg.string("title") ?? "", artist: msg.string("artist") ?? "")
+            list[i].npAt = msg.double("at")
+            persist()
+        case "profile":
+            list[i].name = String((msg.string("name") ?? list[i].name).prefix(40))
+            save()
+        default:
+            var clean = msg
+            clean["state"] = nil
+            guard let cm = JSONTools.decode(ChatMessage.self, clean) else { return }
+            let had = chats[from]?.contains { $0.mid == cm.mid } ?? false
+            add(cm, to: from)
+            if !had, viewing != from {
+                list[i].unread = (list[i].unread ?? 0) + 1
+                persist()
+            }
+        }
+    }
+
+    private func handleSelf(_ msg: JSONDict) {
+        guard msg.string("dev") != Device.id else { return }
+        switch msg.string("type") {
+        case "sent":
+            if let to = msg.string("to"), var m = msg.dict("m") {
+                m["state"] = nil
+                if let cm = JSONTools.decode(ChatMessage.self, m) { add(cm, to: to) }
+            }
+        case "friends":
+            fromSelf = true
+            importData(["list": msg["list"] ?? [Any](), "pending": msg["pending"] ?? [Any](), "removed": msg["removed"] ?? JSONDict()])
+            fromSelf = false
+            sig = friendsSig()
+        case "cloud":
+            onCloudPing?()
+        default:
+            break
+        }
+    }
+
+    // MARK: - your other devices (cloud)
+
+    /// your friends identity, friends, nicknames and recent chats, as the website stores them
+    func exportData() -> JSONDict? {
+        guard me != nil || !list.isEmpty else { return nil }
+        var out: JSONDict = ["list": sharedList(), "pending": pendingJSON(), "removed": removed]
+        if let m = me, let d = JSONTools.dict(m) { out["me"] = d } else { out["me"] = NSNull() }
+        var c: JSONDict = [:]
+        for f in list {
+            guard let h = chats[f.id], !h.isEmpty else { continue }
+            c[f.id] = h.suffix(200).compactMap { m -> JSONDict? in
+                var x = m
+                if x.state != "failed" { x.state = nil }
+                return JSONTools.dict(x)
+            }
+        }
+        out["chats"] = c
+        return out
+    }
+
+    /// merge another device's copy: the same account on two devices ends up as one "you", nobody loses a
+    /// friend or a message
+    func importData(_ d: JSONDict) {
+        var changed = false
+        let theirMe = JSONTools.decode(FriendMe.self, d["me"])
+        if let t = theirMe, let sk = t.selfKey, var m = me, sk != m.selfKey, !(m.altSelf ?? []).contains(sk) {
+            m.altSelf = (m.altSelf ?? []) + [sk] + (t.altSelf ?? [])
+            me = m
+            changed = true
+        }
+        if let t = theirMe {
+            if me == nil {
+                var n = t
+                if n.last == nil { n.last = "12h" }
+                me = n
+                changed = true
+            } else if var m = me, !ids.contains(t.id) {
+                let all = Array(NSOrderedSet(array: ids + [t.id] + (t.alts ?? []))) as? [String] ?? []
+                let primary = list.isEmpty ? t.id : m.id
+                for i in list.indices where list[i].via == nil { list[i].via = m.id }
+                m.id = primary
+                m.alts = all.filter { $0 != primary }
+                if m.name == nil { m.name = t.name }
+                me = m
+                changed = true
+            } else if var m = me {
+                let all = Array(Set(ids + (t.alts ?? []))).filter { $0 != m.id }
+                if all.count != (m.alts ?? []).count {
+                    m.alts = all
+                    me = m
+                    changed = true
+                }
+            }
+        }
+        // removed on another device → removed here (unless re-added there later)
+        for (id, v) in d.dict("removed") ?? [:] {
+            let at = (v as? Double) ?? (v as? NSNumber)?.doubleValue ?? 0
+            if (removed[id] ?? 0) < at { removed[id] = at; changed = true }
+            if let k = list.firstIndex(where: { $0.id == id && ($0.added ?? 0) <= at }) { list.remove(at: k); changed = true }
+        }
+        for raw in d.dicts("list") {
+            guard var f = JSONTools.decode(Friend.self, raw) else { continue }
+            if let r = removed[f.id], r >= (f.added ?? 0) { continue }
+            if f.via == nil { f.via = theirMe?.id }
+            if let i = list.firstIndex(where: { $0.id == f.id }) {
+                if raw["nick"] != nil, f.nick != list[i].nick { list[i].nick = f.nick; changed = true }
+                if list[i].via == nil, f.via != nil { list[i].via = f.via; changed = true }
+            } else {
+                f.unread = 0
+                list.append(f)
+                changed = true
+            }
+        }
+        for raw in d.dicts("pending") {
+            guard var p = JSONTools.decode(PendingInvite.self, raw) else { continue }
+            if pending.contains(where: { $0.kid == p.kid }) || list.contains(where: { $0.kid == p.kid }) { continue }
+            if p.via == nil { p.via = theirMe?.id }
+            pending.append(p)
+            changed = true
+        }
+        var chatChanged = false
+        for (id, v) in d.dict("chats") ?? [:] {
+            for raw in (v as? [Any] ?? []).compactMap({ $0 as? JSONDict }) {
+                guard let m = JSONTools.decode(ChatMessage.self, raw), !(chats[id]?.contains { $0.mid == m.mid } ?? false) else { continue }
+                add(m, to: id)
+                chatChanged = true
+            }
+        }
+        if changed || chatChanged {
+            rebuildKeys()
+            persist()
+            if changed, !fromSelf { onChange?() }
+            restartPolling()
+        }
+    }
+}

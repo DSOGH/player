@@ -18,9 +18,15 @@ final class AppModel: ObservableObject {
     @Published private(set) var status: String?
     @Published var errorText: String?
     @Published var showSettings = false
+    @Published var addToPlaylist: TrackList?
+    @Published var sendSong: Track?
+    @Published var carMode = false
+    /// a friend code that arrived as a link (player://friend/… or a scanned QR)
+    @Published var incomingFriendCode: String?
 
     let library = LibraryStore()
     let player: PlayerController
+    let profiles = ProfileStore()
 
     private let accountURL = FileManager.appSupport.appendingPathComponent("account.json")
 
@@ -42,6 +48,8 @@ final class AppModel: ObservableObject {
         library.serverId = account?.server?.id ?? ""
         library.load()
         library.loadUser(UserDefaults.standard.string(forKey: "activeProfile") ?? "default")
+        // (after init: the profile store reaches back into AppModel.shared)
+        Task { @MainActor in AppModel.shared.profiles.start() }
         if account?.server != nil {
             Task { await connect(sync: true) }
         } else if account != nil {
@@ -124,6 +132,7 @@ final class AppModel: ObservableObject {
         if ok, sync, let ep = endpoint {
             await library.sync(ep)
             library.seedLikesFromPlex()
+            await profiles.sync()
         }
     }
 
@@ -131,6 +140,7 @@ final class AppModel: ObservableObject {
         if let ep = endpoint, await PlexAPI.ping(ep.base, token: ep.token) {
             await library.sync(ep)
             library.seedLikesFromPlex()
+            await profiles.sync()
         } else {
             await connect(sync: true)
         }
