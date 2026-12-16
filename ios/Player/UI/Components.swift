@@ -1,0 +1,223 @@
+import AVKit
+import SafariServices
+import SwiftUI
+
+/// Album art from Plex (cached), with a placeholder.
+struct ArtworkView: View {
+    let thumb: String?
+    var size: Int = 400
+    var corner: CGFloat = 8
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Theme.card2, Theme.card], startPoint: .topLeading, endPoint: .bottomTrailing)
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Image(systemName: "music.note").font(.system(size: 28, weight: .semibold)).foregroundStyle(Theme.text3)
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .task(id: thumb) { await load() }
+    }
+
+    private func load() async {
+        guard let thumb else {
+            image = nil
+            return
+        }
+        if let m = ImageCache.shared.memory(thumb, size: size) {
+            image = m
+            return
+        }
+        guard let ep = AppModel.shared.endpoint else { return }
+        let img = await ImageCache.shared.image(thumb, size: size, ep: ep)
+        if !Task.isCancelled { withAnimation(.easeOut(duration: 0.2)) { image = img } }
+    }
+}
+
+/// Loads the average color of an artwork (for tinted backgrounds)
+struct ArtworkTint {
+    static func color(of image: UIImage) -> Color {
+        guard let cg = image.cgImage else { return Theme.card }
+        let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        guard let ctx else { return Theme.card }
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard let data = ctx.data else { return Theme.card }
+        let p = data.bindMemory(to: UInt8.self, capacity: 4)
+        return Color(red: Double(p[0]) / 255, green: Double(p[1]) / 255, blue: Double(p[2]) / 255)
+    }
+}
+
+struct TrackRow: View {
+    let track: Track
+    var showArt = true
+    var number: Int?
+    @EnvironmentObject var player: PlayerController
+    @EnvironmentObject var library: LibraryStore
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let number {
+                Text("\(number)").font(.subheadline.monospacedDigit()).foregroundStyle(Theme.text3).frame(width: 24)
+            } else if showArt {
+                ArtworkView(thumb: track.thumb, size: 120, corner: 5).frame(width: 46, height: 46)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title)
+                    .font(.body)
+                    .foregroundStyle(player.current?.id == track.id ? Theme.accent : .white)
+                    .lineLimit(1)
+                Text(number == nil ? "\(track.artist) · \(track.album)" : track.artist)
+                    .font(.subheadline).foregroundStyle(Theme.text2).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            if library.isLiked(track) {
+                Image(systemName: "heart.fill").font(.caption).foregroundStyle(Theme.accent)
+            }
+            Text(formatTime(track.duration)).font(.caption.monospacedDigit()).foregroundStyle(Theme.text3)
+        }
+        .contentShape(Rectangle())
+        .contextMenu { TrackMenu(track: track) }
+    }
+}
+
+struct TrackMenu: View {
+    let track: Track
+    @EnvironmentObject var player: PlayerController
+    @EnvironmentObject var library: LibraryStore
+
+    var body: some View {
+        Button { player.playNext([track]) } label: { Label("Play Next", systemImage: "text.insert") }
+        Button { player.addToQueue([track]) } label: { Label("Add to Queue", systemImage: "text.append") }
+        Button { player.startRadio(track) } label: { Label("Start DJ Radio", systemImage: "dot.radiowaves.left.and.right") }
+        Button { library.toggleLike(track, ep: AppModel.shared.endpoint) } label: {
+            library.isLiked(track) ? Label("Unlove", systemImage: "heart.slash") : Label("Love", systemImage: "heart")
+        }
+    }
+}
+
+struct AlbumCard: View {
+    let album: Album
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ArtworkView(thumb: album.thumb, size: 360)
+            Text(album.title).font(.subheadline.weight(.medium)).lineLimit(1).foregroundStyle(.white)
+            Text(album.artist).font(.caption).foregroundStyle(Theme.text2).lineLimit(1)
+        }
+    }
+}
+
+struct SectionHeader: View {
+    let title: String
+    var body: some View {
+        Text(title).font(.title2.bold()).padding(.horizontal)
+    }
+}
+
+struct PillButton: View {
+    let title: String
+    let icon: String
+    var filled = false
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(filled ? Theme.accent : Theme.card2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .foregroundStyle(filled ? .white : Theme.accent)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct SafariView: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        let vc = SFSafariViewController(url: url)
+        vc.preferredControlTintColor = UIColor(Theme.accent)
+        return vc
+    }
+    func updateUIViewController(_ vc: SFSafariViewController, context: Context) {}
+}
+
+struct AirPlayButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let v = AVRoutePickerView()
+        v.tintColor = UIColor.white.withAlphaComponent(0.75)
+        v.activeTintColor = UIColor(Theme.accent)
+        v.prioritizesVideoDevices = false
+        return v
+    }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+/// The small player above the tab bar
+struct MiniPlayer: View {
+    @EnvironmentObject var player: PlayerController
+    @State private var drag: CGFloat = 0
+
+    var body: some View {
+        if let t = player.current {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    ArtworkView(thumb: t.thumb, size: 120, corner: 6).frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(t.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        if let m = player.mixing {
+                            Label(m.title, systemImage: m.icon).font(.caption).foregroundStyle(Theme.accent).lineLimit(1)
+                        } else {
+                            Text(t.artist).font(.caption).foregroundStyle(Theme.text2).lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    if player.isLoading {
+                        ProgressView().frame(width: 36)
+                    } else {
+                        Button { player.togglePlay() } label: {
+                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title2).frame(width: 36, height: 36)
+                        }
+                    }
+                    Button { player.next() } label: {
+                        Image(systemName: "forward.fill").font(.title3).frame(width: 36, height: 36)
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                GeometryReader { g in
+                    Capsule().fill(Theme.accent)
+                        .frame(width: g.size.width * CGFloat(player.duration > 0 ? min(1, player.position / player.duration) : 0), height: 2)
+                }
+                .frame(height: 2)
+            }
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(.white.opacity(0.08)))
+            .padding(.horizontal, 8)
+            .padding(.bottom, 4)
+            .offset(x: drag)
+            .contentShape(Rectangle())
+            .onTapGesture { player.showNowPlaying = true }
+            .gesture(
+                DragGesture(minimumDistance: 20)
+                    .onChanged { v in if abs(v.translation.width) > abs(v.translation.height) { drag = v.translation.width * 0.5 } }
+                    .onEnded { v in
+                        if v.translation.width < -80 { player.next() } else if v.translation.width > 80 { player.previous() }
+                        withAnimation(.spring()) { drag = 0 }
+                    }
+            )
+        }
+    }
+}
+
+extension View {
+    func miniPlayerInset() -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) { MiniPlayer() }
+    }
+}

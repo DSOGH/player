@@ -1,0 +1,258 @@
+import SwiftUI
+
+enum Route: Hashable {
+    case album(Album)
+    case artist(Artist)
+    case playlist(Playlist)
+    case songs
+    case liked
+    case albums
+    case artists
+    case playlists
+    case genres
+    case genre(String)
+    case history
+}
+
+extension View {
+    func libraryDestinations() -> some View {
+        navigationDestination(for: Route.self) { r in
+            switch r {
+            case .album(let a): AlbumDetailView(album: a)
+            case .artist(let a): ArtistDetailView(artist: a)
+            case .playlist(let p): PlaylistDetailView(playlist: p)
+            case .songs: SongsView(title: "Songs", source: .all)
+            case .liked: SongsView(title: "Loved", source: .liked)
+            case .history: SongsView(title: "History", source: .history)
+            case .genre(let g): SongsView(title: g, source: .genre(g))
+            case .albums: AlbumsView()
+            case .artists: ArtistsView()
+            case .playlists: PlaylistsView()
+            case .genres: GenresView()
+            }
+        }
+    }
+}
+
+struct HomeView: View {
+    @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var player: PlayerController
+    @EnvironmentObject var app: AppModel
+
+    private var greeting: String {
+        let h = Calendar.current.component(.hour, from: Date())
+        if h < 5 { return "Late night" }
+        if h < 12 { return "Good morning" }
+        if h < 18 { return "Good afternoon" }
+        return "Good evening"
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                if let s = library.syncText ?? app.status {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text(s).font(.subheadline).foregroundStyle(Theme.text2)
+                    }
+                    .padding(.horizontal)
+                }
+                if let e = library.syncError ?? app.errorText {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(e).font(.subheadline).foregroundStyle(.orange)
+                        Button("Try again") { Task { await app.refresh() } }.font(.subheadline.bold())
+                    }
+                    .padding(.horizontal)
+                }
+                DJCard()
+                    .padding(.horizontal)
+
+                if !library.recentAlbums.isEmpty {
+                    AlbumShelf(title: "Jump back in", albums: library.recentAlbums)
+                }
+                if !library.onRepeat.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        SectionHeader(title: "On repeat")
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(spacing: 14) {
+                                ForEach(library.onRepeat) { t in
+                                    Button { player.play(library.onRepeat, start: library.onRepeat.firstIndex(of: t) ?? 0, from: "On repeat") } label: {
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            ArtworkView(thumb: t.thumb, size: 300).frame(width: 140)
+                                            Text(t.title).font(.subheadline.weight(.medium)).lineLimit(1).frame(width: 140, alignment: .leading)
+                                            Text(t.artist).font(.caption).foregroundStyle(Theme.text2).lineLimit(1).frame(width: 140, alignment: .leading)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .contextMenu { TrackMenu(track: t) }
+                                }
+                            }
+                            .padding(.horizontal)
+                        }
+                    }
+                }
+                if !library.recentlyAdded.isEmpty {
+                    AlbumShelf(title: "Recently added", albums: library.recentlyAdded)
+                }
+                if !library.genres.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        SectionHeader(title: "DJ mixes")
+                        Text("A DJ set from each genre, ordered by tempo and key.")
+                            .font(.subheadline).foregroundStyle(Theme.text2).padding(.horizontal)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(spacing: 12) {
+                                ForEach(Array(library.genres.prefix(12).enumerated()), id: \.element.id) { i, g in
+                                    Button { player.playDJSet(library.tracks(inGenre: g.name), from: "\(g.name) mix") } label: {
+                                        GenreTile(name: g.name, index: i)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal)
+                        }
+                    }
+                }
+                if !library.playlists.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        SectionHeader(title: "Playlists")
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(spacing: 14) {
+                                ForEach(library.playlists) { p in
+                                    NavigationLink(value: Route.playlist(p)) {
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            ArtworkView(thumb: p.thumb, size: 300).frame(width: 140)
+                                            Text(p.title).font(.subheadline.weight(.medium)).lineLimit(1).frame(width: 140, alignment: .leading)
+                                            Text("\(p.count) songs").font(.caption).foregroundStyle(Theme.text2)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal)
+                        }
+                    }
+                }
+                if library.isEmpty, library.syncText == nil {
+                    Text("Your library is empty. Pull down to refresh.").foregroundStyle(Theme.text2).padding(.horizontal)
+                }
+            }
+            .padding(.vertical)
+        }
+        .refreshable { await app.refresh() }
+        .background(Theme.bg)
+        .navigationTitle(greeting)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button { app.showSettings = true } label: { Image(systemName: "gearshape.fill") }
+            }
+        }
+        .libraryDestinations()
+    }
+}
+
+struct GenreTile: View {
+    let name: String
+    let index: Int
+    private static let palette: [(Color, Color)] = [
+        (.pink, .purple), (.orange, .red), (.teal, .blue), (.indigo, .purple), (.green, .teal),
+        (.yellow, .orange), (.red, .pink), (.blue, .cyan), (.purple, .pink), (.mint, .green),
+    ]
+    var body: some View {
+        let c = Self.palette[index % Self.palette.count]
+        ZStack(alignment: .bottomLeading) {
+            LinearGradient(colors: [c.0, c.1], startPoint: .topLeading, endPoint: .bottomTrailing)
+            Image(systemName: "dial.medium.fill").font(.system(size: 54)).foregroundStyle(.white.opacity(0.18))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(10)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.headline).lineLimit(2)
+                Text("DJ mix").font(.caption.weight(.semibold)).opacity(0.85)
+            }
+            .foregroundStyle(.white)
+            .padding(12)
+        }
+        .frame(width: 150, height: 150)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+struct AlbumShelf: View {
+    let title: String
+    let albums: [Album]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: title)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(albums) { a in
+                        NavigationLink(value: Route.album(a)) { AlbumCard(album: a).frame(width: 150) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+}
+
+/// The big "start the DJ" card
+struct DJCard: View {
+    @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var player: PlayerController
+    @EnvironmentObject var settings: Settings
+    @State private var spin = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("DJ").font(.system(size: 44, weight: .black))
+                    Text("Your library, mixed live. Beat-matched blends, filter fades and echo-outs, picked for every pair of songs.")
+                        .font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                }
+                Spacer()
+                Image(systemName: "record.circle")
+                    .font(.system(size: 64, weight: .light))
+                    .rotationEffect(.degrees(spin ? 360 : 0))
+                    .animation(player.isPlaying ? .linear(duration: 1.8).repeatForever(autoreverses: false) : .default, value: spin)
+                    .onAppear { spin = player.isPlaying }
+                    .onChange(of: player.isPlaying) { p in spin = p }
+            }
+            if let d = player.djOrdering {
+                HStack(spacing: 8) { ProgressView().tint(.white); Text(d).font(.caption) }
+            }
+            HStack(spacing: 10) {
+                Button {
+                    let pool = library.likedTracks.count >= 25 ? library.likedTracks : library.tracks
+                    player.playDJSet(pool, from: "DJ")
+                } label: {
+                    Label("Start the DJ", systemImage: "play.fill")
+                        .font(.headline)
+                        .padding(.horizontal, 18).padding(.vertical, 11)
+                        .background(.white, in: Capsule())
+                        .foregroundStyle(.black)
+                }
+                Menu {
+                    Picker("Style", selection: $settings.djStyle) {
+                        ForEach(DJStyle.allCases) { s in Text(s.title).tag(s) }
+                    }
+                    Picker("Voice", selection: $settings.voice) {
+                        ForEach(VoiceMode.allCases) { v in Text(v.title).tag(v) }
+                    }
+                } label: {
+                    Label("\(settings.djStyle.title)\(settings.voice == .off ? "" : " · Voice on")", systemImage: "slider.horizontal.3")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14).padding(.vertical, 11)
+                        .background(.white.opacity(0.18), in: Capsule())
+                        .foregroundStyle(.white)
+                }
+            }
+        }
+        .padding(18)
+        .foregroundStyle(.white)
+        .background(
+            LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing),
+            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+        )
+        .shadow(color: Theme.accent.opacity(0.35), radius: 20, y: 8)
+    }
+}

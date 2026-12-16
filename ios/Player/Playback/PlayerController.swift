@@ -1,0 +1,849 @@
+import AVFoundation
+import MediaPlayer
+import SwiftUI
+
+/// The player: a queue, two decks and a DJ that mixes from one song into the next.
+@MainActor
+final class PlayerController: ObservableObject {
+    @Published private(set) var queue: [Track] = []
+    @Published private(set) var index = 0
+    @Published private(set) var playingFrom = ""
+    @Published private(set) var isPlaying = false
+    @Published private(set) var isLoading = false
+    @Published private(set) var position: Double = 0
+    @Published private(set) var duration: Double = 0
+    @Published private(set) var plans: [MixPlan] = []
+    @Published private(set) var planIndex = 0
+    @Published private(set) var mixing: MixPlan?
+    @Published private(set) var analysisNow: Analysis?
+    @Published private(set) var analysisNext: Analysis?
+    @Published private(set) var djOrdering: String?
+    @Published private(set) var sleepAt: Date?
+    @Published private(set) var sleepAfterSong = false
+    @Published private(set) var voiceTalking = false
+    @Published var repeatMode: RepeatMode = .off { didSet { queueChanged() } }
+    @Published var showNowPlaying = false
+    @Published var errorText: String?
+
+    var plan: MixPlan? { plans.indices.contains(planIndex) ? plans[planIndex] : nil }
+    var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
+    var upNext: [Track] { index + 1 < queue.count ? Array(queue[(index + 1)...]) : [] }
+    var nextIndex: Int? {
+        guard !queue.isEmpty else { return nil }
+        if repeatMode == .one { return index }
+        if index + 1 < queue.count { return index + 1 }
+        if repeatMode == .all { return 0 }
+        return nil
+    }
+    var nextTrack: Track? { nextIndex.map { queue[$0] } }
+    /// seconds until the next transition starts
+    var mixCountdown: Double? {
+        guard let p = plan, mixing == nil else { return nil }
+        return max(0, p.mixStart - position)
+    }
+
+    let engine = MixEngine()
+    private let settings = Settings.shared
+    private let automator = Automator()
+    private let voice = DJVoice()
+    private let duckGlide = Glide()
+    private let volGlide = Glide()
+    private var active = 0
+    private var deck: Deck { engine.decks[active] }
+    private var other: Deck { engine.decks[1 - active] }
+    private var activeMix: ActiveMix?
+    private var loadToken = 0
+    private var prepToken = 0
+    private var preparedFor: String?
+    private var ticker: Timer?
+    private var mixCount = 0
+    private var recentStyles: [MixPlan.Style] = []
+    private var lastTimeline: Double = 0
+    private var lastSave: Double = 0
+    private var playedSeconds: Double = 0
+    private var scrobbled = false
+    private var previousTrack: Track?
+    private var interrupted = false
+    private var artwork: (id: String, image: UIImage)?
+    private let queueURL = FileManager.appSupport.appendingPathComponent("queue.json")
+
+    private var library: LibraryStore { AppModel.shared.library }
+    private var ep: PlexEndpoint? { AppModel.shared.endpoint }
+
+    init() {
+        for d in engine.decks {
+            d.onEnd = { [weak self] d in self?.deckEnded(d) }
+        }
+        voice.onTalking = { [weak self] talking in self?.setDuck(talking) }
+        settings.onMixSettings = { [weak self] in Task { @MainActor in self?.replan() } }
+        settings.onSound = { [weak self] in Task { @MainActor in self?.applySound() } }
+        applySound()
+        setupRemote()
+        observeSession()
+        restoreQueue()
+        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.onTick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        ticker = t
+    }
+
+    // MARK: - starting music
+
+    func play(_ tracks: [Track], start: Int = 0, from: String = "", shuffle: Bool = false) {
+        guard !tracks.isEmpty else { return }
+        var list = tracks
+        var s = clamp(start, 0, tracks.count - 1)
+        if shuffle {
+            list.shuffle()
+            s = 0
+        }
+        queue = list
+        index = s
+        playingFrom = from
+        mixCount = 0
+        recentStyles = []
+        voice.reset()
+        startCurrent(at: 0, autoplay: true)
+        saveQueue()
+    }
+
+    /// Shuffle the songs, then let the DJ put them in a mixable order (tempo, key, energy)
+    func playDJSet(_ tracks: [Track], from: String) {
+        play(Array(tracks.shuffled().prefix(300)), from: from)
+        Task { await djOrderQueue() }
+    }
+
+    func playNext(_ tracks: [Track]) {
+        guard !queue.isEmpty else { play(tracks); return }
+        queue.insert(contentsOf: tracks, at: index + 1)
+        queueChanged()
+    }
+
+    func addToQueue(_ tracks: [Track]) {
+        guard !queue.isEmpty else { play(tracks); return }
+        queue.append(contentsOf: tracks)
+        queueChanged()
+    }
+
+    func startRadio(_ seed: Track) {
+        let more = library.radio(seed: seed, exclude: [seed.id], count: 40)
+        play([seed] + more, from: "Radio · \(seed.title)")
+        Task { await djOrderQueue() }
+    }
+
+    func jump(toUpNext i: Int) {
+        let target = index + 1 + i
+        guard queue.indices.contains(target) else { return }
+        index = target
+        startCurrent(at: 0, autoplay: true)
+    }
+
+    func removeUpNext(at offsets: IndexSet) {
+        guard activeMix == nil else { return }
+        let absolute = IndexSet(offsets.map { $0 + index + 1 })
+        for i in absolute.sorted(by: >) where queue.indices.contains(i) { queue.remove(at: i) }
+        queueChanged()
+    }
+
+    func moveUpNext(from: IndexSet, to: Int) {
+        guard activeMix == nil else { return }
+        var up = upNext
+        up.move(fromOffsets: from, toOffset: to)
+        queue = Array(queue.prefix(index + 1)) + up
+        queueChanged()
+    }
+
+    func shuffleUpNext() {
+        guard activeMix == nil else { return }
+        queue = Array(queue.prefix(index + 1)) + upNext.shuffled()
+        queueChanged()
+    }
+
+    func clearUpNext() {
+        guard activeMix == nil else { return }
+        queue = Array(queue.prefix(index + 1))
+        queueChanged()
+    }
+
+    private func queueChanged() {
+        saveQueue()
+        guard activeMix == nil, current != nil else { return }
+        if nextTrack?.id != preparedFor { prepareNext() } else { makePlans() }
+    }
+
+    func stopAll() {
+        cancelMix()
+        for d in engine.decks { d.unload() }
+        queue = []
+        index = 0
+        isPlaying = false
+        position = 0
+        duration = 0
+        plans = []
+        preparedFor = nil
+        engine.engine.stop()
+        updateNowPlaying()
+        try? FileManager.default.removeItem(at: queueURL)
+    }
+
+    // MARK: - loading
+
+    private func startCurrent(at pos: Double, autoplay: Bool) {
+        cancelMix()
+        loadToken += 1
+        let token = loadToken
+        prepToken += 1
+        preparedFor = nil
+        plans = []
+        analysisNext = nil
+        for d in engine.decks { d.unload() }
+        guard let t = current, let ep else {
+            isPlaying = false
+            return
+        }
+        isLoading = true
+        isPlaying = false
+        duration = t.duration
+        position = pos
+        analysisNow = nil
+        scrobbled = false
+        playedSeconds = 0
+        updateNowPlaying()
+        Task {
+            do {
+                let url = try await TrackCache.shared.fetch(t, ep: ep)
+                guard token == loadToken else { return }
+                let an = await AnalysisStore.shared.analyze(t, url: url)
+                guard token == loadToken else { return }
+                let d = deck
+                try d.load(url: url, track: t, engine: engine.engine)
+                d.analysis = an
+                d.apply(.neutral)
+                level(d)
+                analysisNow = an
+                duration = d.duration
+                var from = pos
+                if from == 0, settings.transition != .gapless, settings.skipSilence, let lead = an?.leadIn, lead > 0.3 {
+                    from = lead - 0.05
+                }
+                d.schedule(from: from)
+                position = from
+                isLoading = false
+                if autoplay {
+                    try engine.start()
+                    volGlide.cancel()
+                    engine.volume = 1
+                    d.play()
+                    isPlaying = true
+                    library.addHistory(t)
+                    if mixCount == 0 { voice.intro(t, mode: settings.voice) }
+                }
+                updateNowPlaying()
+                prepareNext()
+            } catch {
+                guard token == loadToken else { return }
+                isLoading = false
+                errorText = "Couldn’t play “\(t.title)”. \(error.localizedDescription)"
+                if autoplay, let ni = nextIndex, ni != index {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    guard token == loadToken else { return }
+                    index = ni
+                    startCurrent(at: 0, autoplay: true)
+                }
+            }
+        }
+    }
+
+    /// Download and analyse the next song, load it on the free deck, and plan the mix.
+    private func prepareNext() {
+        prepToken += 1
+        let token = prepToken
+        plans = []
+        planIndex = 0
+        analysisNext = nil
+        preparedFor = nil
+        if nextIndex == nil, settings.autoplay, let cur = current { appendRadio(seed: cur) }
+        guard let next = nextTrack, let cur = current, let ep, activeMix == nil else { return }
+        other.unload()
+        Task {
+            do {
+                let url = try await TrackCache.shared.fetch(next, ep: ep)
+                guard token == prepToken else { return }
+                let an = await AnalysisStore.shared.analyze(next, url: url)
+                if deck.analysis == nil, deck.track?.id == cur.id, let u = deck.url {
+                    deck.analysis = await AnalysisStore.shared.analyze(cur, url: u)
+                    if current?.id == cur.id { analysisNow = deck.analysis; level(deck) }
+                }
+                guard token == prepToken, current?.id == cur.id, nextTrack?.id == next.id, activeMix == nil else { return }
+                let o = other
+                try o.load(url: url, track: next, engine: engine.engine)
+                o.analysis = an
+                o.apply(.neutral)
+                level(o)
+                analysisNext = an
+                preparedFor = next.id
+                makePlans()
+            } catch {
+                // it'll be loaded when it's its turn
+            }
+        }
+    }
+
+    private func appendRadio(seed: Track) {
+        let exclude = Set(queue.map(\.id) + library.history.prefix(60))
+        let more = library.radio(seed: seed, exclude: exclude, count: 25)
+        guard !more.isEmpty else { return }
+        queue.append(contentsOf: more)
+        saveQueue()
+    }
+
+    private func makePlans() {
+        guard let cur = current, let next = nextTrack, preparedFor == next.id, activeMix == nil, deck.isLoaded else { return }
+        let o = PlanOptions(mode: settings.transition, style: settings.djStyle, crossfade: settings.crossfadeSeconds,
+                            beatMatch: settings.beatMatch, maxStretch: settings.maxTempoChange / 100,
+                            skipSilence: settings.skipSilence, gaplessAlbums: settings.gaplessAlbums,
+                            mixCount: mixCount, recent: recentStyles)
+        plans = MixPlanner.plans(a: cur, aAn: deck.analysis, durA: deck.duration, b: next, bAn: other.analysis,
+                                 durB: other.duration, floor: deck.position + 2.5, o: o)
+        planIndex = 0
+    }
+
+    func replan() { if activeMix == nil { makePlans() } }
+
+    /// DJ Booth: use the next-best idea for this transition
+    func tryAnotherMix() {
+        guard activeMix == nil, plans.count > 1 else { return }
+        planIndex = (planIndex + 1) % plans.count
+    }
+
+    // MARK: - the mix
+
+    private func onTick() {
+        guard deck.isLoaded else { return }
+        let pos = deck.position
+        if !isLoading, abs(pos - position) > 0.04 { position = pos }
+        if isPlaying { playedSeconds += 0.1 }
+
+        if let m = activeMix {
+            let t = m.elapsed
+            if !m.handedOver, t >= m.plan.handoverAt { handover(m) }
+            if !m.aStopped, t >= m.plan.overlap + m.plan.tail {
+                m.aStopped = true
+                m.a.stop()
+                m.a.apply(.neutral)
+            }
+            if t >= m.plan.totalLength { finishMix(m) }
+        } else if isPlaying, let p = plan, let pid = preparedFor, pid == nextTrack?.id {
+            if pos >= p.mixStart - 1.2 {
+                if pos <= p.mixStart - 0.06 {
+                    beginMix(p)
+                } else if p.style != .gapless {
+                    makePlans()     // we're past it (after a seek): find another way
+                }
+            }
+        }
+
+        if let s = sleepAt, Date() >= s {
+            sleepAt = nil
+            pause()
+        }
+        let now = Date().timeIntervalSince1970
+        if settings.reportPlays, let ep, let t = current {
+            if isPlaying, now - lastTimeline > 10 {
+                lastTimeline = now
+                let p = position
+                Task { await PlexAPI.timeline(ep, track: t, state: "playing", time: p) }
+            }
+            if !scrobbled, playedSeconds > min(240, max(30, duration * 0.5)) {
+                scrobbled = true
+                Task { await PlexAPI.scrobble(ep, key: t.id) }
+            }
+        }
+        if isPlaying, now - lastSave > 15 {
+            lastSave = now
+            saveQueue()
+        }
+    }
+
+    private func beginMix(_ p: MixPlan) {
+        let a = deck, b = other
+        guard b.isLoaded, activeMix == nil,
+              let nt = a.player.lastRenderTime, nt.isHostTimeValid,
+              let pt = a.player.playerTime(forNodeTime: nt) else { return }
+        // when (on the audio clock) the playing song reaches the mix point
+        let posAt = a.segmentStart + Double(pt.sampleTime) / pt.sampleRate
+        let hostAt = AVAudioTime.seconds(forHostTime: nt.hostTime)
+        let hostStart = hostAt + (p.mixStart - posAt)
+        b.stop()
+        b.apply(MixPerformer.knobs(p, t: -0.001).b)
+        if p.style == .echo || p.style == .washout { a.delay.delayTime = p.echoTime }
+        b.schedule(from: p.bStart)
+        b.play(at: hostStart + p.bEntryOffset)
+        let m = ActiveMix(plan: p, a: a, b: b, hostStart: hostStart)
+        activeMix = m
+        mixing = p
+        automator.run(m)
+    }
+
+    /// the next song becomes "now playing"
+    private func handover(_ m: ActiveMix) {
+        m.handedOver = true
+        previousTrack = current
+        if let i = engine.decks.firstIndex(where: { $0 === m.b }) { active = i }
+        if let ni = nextIndex { index = ni }
+        duration = deck.duration
+        analysisNow = deck.analysis
+        analysisNext = nil
+        plans = []
+        preparedFor = nil
+        scrobbled = false
+        playedSeconds = 0
+        if let t = current { library.addHistory(t) }
+        updateNowPlaying()
+        saveQueue()
+        if sleepAfterSong {
+            sleepAfterSong = false
+            pause()
+        }
+    }
+
+    private func finishMix(_ m: ActiveMix) {
+        automator.stop()
+        if !m.handedOver { handover(m) }
+        m.a.unload()
+        m.a.apply(.neutral)
+        m.b.apply(.neutral)
+        activeMix = nil
+        mixing = nil
+        mixCount += 1
+        recentStyles.append(m.plan.style)
+        if recentStyles.count > 6 { recentStyles.removeFirst() }
+        if let t = current, isPlaying {
+            voice.afterMix(from: previousTrack, to: t, plan: m.plan, analysis: deck.analysis, mode: settings.voice)
+        }
+        prepareNext()
+    }
+
+    /// finish a transition right now (skip, pause, seek)
+    private func forceFinishMix() {
+        guard let m = activeMix else { return }
+        automator.stop()
+        let startedB = m.elapsed >= m.plan.bEntryOffset
+        m.a.unload()
+        m.a.apply(.neutral)
+        if !startedB {
+            m.b.schedule(from: m.plan.bStart)
+            if isPlaying { m.b.play() }
+        }
+        m.b.apply(.neutral)
+        if !m.handedOver { handover(m) }
+        activeMix = nil
+        mixing = nil
+        mixCount += 1
+        prepareNext()
+    }
+
+    private func cancelMix() {
+        automator.stop()
+        activeMix = nil
+        mixing = nil
+        for d in engine.decks { d.apply(.neutral) }
+    }
+
+    /// a deck ran out of music without a planned mix
+    private func deckEnded(_ d: Deck) {
+        guard d === deck, activeMix == nil, !isLoading else { return }
+        guard let ni = nextIndex else {
+            // end of the queue
+            isPlaying = false
+            deck.schedule(from: 0)
+            position = 0
+            updateNowPlaying()
+            return
+        }
+        if preparedFor == queue[ni].id, other.isLoaded {
+            let b = other
+            b.apply(.neutral)
+            b.schedule(from: settings.skipSilence ? max(0, (b.analysis?.leadIn ?? 0) - 0.03) : 0)
+            b.play()
+            previousTrack = current
+            deck.unload()
+            active = 1 - active
+            index = ni
+            duration = deck.duration
+            analysisNow = deck.analysis
+            analysisNext = nil
+            preparedFor = nil
+            plans = []
+            scrobbled = false
+            playedSeconds = 0
+            mixCount += 1
+            if let t = current {
+                library.addHistory(t)
+                voice.afterMix(from: previousTrack, to: t, plan: nil, analysis: deck.analysis, mode: settings.voice)
+            }
+            updateNowPlaying()
+            saveQueue()
+            if sleepAfterSong {
+                sleepAfterSong = false
+                pause()
+            }
+            prepareNext()
+        } else {
+            index = ni
+            startCurrent(at: 0, autoplay: true)
+        }
+    }
+
+    // MARK: - controls
+
+    func togglePlay() { isPlaying ? pause() : resume() }
+
+    func pause() {
+        guard isPlaying else { return }
+        forceFinishMix()
+        isPlaying = false
+        voice.stop()
+        let d = deck
+        volGlide.run(from: engine.volume, to: 0, duration: 0.2, set: { [weak self] v in self?.engine.volume = v }) { [weak self] in
+            guard let self, !self.isPlaying else { return }
+            d.pause()
+            self.engine.engine.pause()
+            self.updateNowPlaying()
+        }
+        if let ep, let t = current, settings.reportPlays {
+            let p = position
+            Task { await PlexAPI.timeline(ep, track: t, state: "paused", time: p) }
+        }
+        updateNowPlaying()
+        saveQueue()
+    }
+
+    func resume() {
+        guard current != nil, !isPlaying, !isLoading else { return }
+        guard deck.isLoaded else {
+            startCurrent(at: position, autoplay: true)
+            return
+        }
+        do { try engine.start() } catch {
+            errorText = "Couldn’t start audio. \(error.localizedDescription)"
+            return
+        }
+        volGlide.cancel()
+        engine.volume = 0
+        deck.play()
+        isPlaying = true
+        volGlide.run(from: 0, to: 1, duration: 0.18, set: { [weak self] v in self?.engine.volume = v })
+        updateNowPlaying()
+        if preparedFor == nil { prepareNext() } else { makePlans() }
+    }
+
+    func next() {
+        if activeMix != nil {
+            forceFinishMix()
+            return
+        }
+        let candidate: Int? = index + 1 < queue.count ? index + 1 : (repeatMode != .off && !queue.isEmpty ? 0 : nil)
+        guard let ni = candidate else {
+            if settings.autoplay, let cur = current {
+                appendRadio(seed: cur)
+                if index + 1 < queue.count {
+                    index += 1
+                    startCurrent(at: 0, autoplay: true)
+                }
+            }
+            return
+        }
+        if isPlaying, preparedFor == queue[ni].id, nextIndex == ni, other.isLoaded,
+           settings.transition != .gapless, let cur = current {
+            let p = MixPlanner.quick(a: cur, aAn: deck.analysis, pos: deck.position, durA: deck.duration,
+                                     b: queue[ni], bAn: other.analysis, skipSilence: settings.skipSilence)
+            beginMix(p)
+            if activeMix != nil { return }
+        }
+        index = ni
+        startCurrent(at: 0, autoplay: true)
+    }
+
+    /// DJ Booth: do the transition now
+    func mixNow() {
+        guard activeMix == nil, isPlaying else { return }
+        next()
+    }
+
+    func previous() {
+        if position > 4 || index == 0 {
+            seek(to: settings.skipSilence ? max(0, (analysisNow?.leadIn ?? 0) - 0.05) : 0)
+            return
+        }
+        index -= 1
+        startCurrent(at: 0, autoplay: true)
+    }
+
+    func seek(to s: Double) {
+        if activeMix != nil { forceFinishMix() }
+        position = s
+        guard deck.isLoaded else { return }
+        deck.schedule(from: s)
+        if isPlaying { deck.play() }
+        makePlans()
+        updateNowPlaying()
+    }
+
+    func setSleep(minutes: Int?) {
+        sleepAfterSong = false
+        sleepAt = minutes.map { Date().addingTimeInterval(Double($0) * 60) }
+    }
+
+    func setSleepAfterSong() {
+        sleepAt = nil
+        sleepAfterSong = true
+    }
+
+    // MARK: - DJ order
+
+    /// Measure the upcoming songs and reorder them into a smooth DJ set.
+    func djOrderQueue() async {
+        guard let ep, djOrdering == nil else { return }
+        let start = index
+        let upcoming = Array(queue.dropFirst(index + 1).prefix(40))
+        guard upcoming.count > 1 else { return }
+        djOrdering = "Listening to the songs…"
+        var analyses: [String: Analysis] = [:]
+        var done = 0
+        await withTaskGroup(of: (String, Analysis?).self) { group in
+            var it = upcoming.makeIterator()
+            for _ in 0..<3 {
+                if let t = it.next() { group.addTask { (t.id, await AnalysisStore.shared.ensure(t, ep: ep)) } }
+            }
+            while let r = await group.next() {
+                done += 1
+                if let a = r.1 { analyses[r.0] = a }
+                let text = "Listening to the songs… \(done) of \(upcoming.count)"
+                await MainActor.run { self.djOrdering = text }
+                if let t = it.next() { group.addTask { (t.id, await AnalysisStore.shared.ensure(t, ep: ep)) } }
+            }
+        }
+        djOrdering = nil
+        // the queue may have moved on while we listened
+        let base = index
+        guard base == start || base == start + 1 else { return }
+        let ids = Set(upcoming.map(\.id))
+        let rest = queue.dropFirst(base + 1).filter { ids.contains($0.id) }
+        guard rest.count >= 2, activeMix == nil else { return }
+        let others = queue.dropFirst(base + 1).filter { !ids.contains($0.id) }
+        let ordered = DJSet.order(Array(rest), analyses: analyses, after: deck.analysis)
+        queue = Array(queue.prefix(base + 1)) + ordered + others
+        queueChanged()
+    }
+
+    // MARK: - sound
+
+    private func level(_ d: Deck) {
+        d.setLevel(settings.leveling ? Float(d.analysis?.gainDB ?? -3) : 0)
+    }
+
+    private func applySound() {
+        engine.setEQ(on: settings.eqOn, gains: settings.eqGains)
+        for d in engine.decks { level(d) }
+    }
+
+    private func setDuck(_ talking: Bool) {
+        voiceTalking = talking
+        let target: Float = talking ? Float(settings.voiceDuck) : 1
+        duckGlide.run(from: engine.duck, to: target, duration: talking ? 0.4 : 0.9, set: { [weak self] v in self?.engine.duck = v })
+    }
+
+    // MARK: - lock screen, headphones, interruptions
+
+    private func setupRemote() {
+        let c = MPRemoteCommandCenter.shared()
+        c.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.resume() }
+            return .success
+        }
+        c.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.pause() }
+            return .success
+        }
+        c.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.togglePlay() }
+            return .success
+        }
+        c.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.next() }
+            return .success
+        }
+        c.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.previous() }
+            return .success
+        }
+        c.changePlaybackPositionCommand.addTarget { [weak self] e in
+            guard let e = e as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            let t = e.positionTime
+            Task { @MainActor in self?.seek(to: t) }
+            return .success
+        }
+    }
+
+    private func observeSession() {
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+            let type = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let opts = n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+            Task { @MainActor in self?.interruption(type: type, options: opts) }
+        }
+        nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in
+            let reason = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            Task { @MainActor in
+                if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { self?.pause() }
+            }
+        }
+        nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine.engine, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.engineReset() }
+        }
+        nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.saveQueue() }
+        }
+    }
+
+    private func interruption(type: UInt?, options: UInt?) {
+        guard let type, let t = AVAudioSession.InterruptionType(rawValue: type) else { return }
+        if t == .began {
+            if isPlaying {
+                interrupted = true
+                forceFinishMix()
+                deck.pause()
+                isPlaying = false
+                updateNowPlaying()
+            }
+        } else {
+            let resume = options.map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
+            if interrupted, resume {
+                interrupted = false
+                self.resume()
+            }
+        }
+    }
+
+    private func engineReset() {
+        let wasPlaying = isPlaying
+        let pos = deck.position
+        forceFinishMix()
+        guard deck.isLoaded else { return }
+        deck.schedule(from: pos)
+        if wasPlaying {
+            try? engine.start()
+            deck.play()
+        }
+        makePlans()
+    }
+
+    private nonisolated static func artwork(_ img: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+    }
+
+    private func updateNowPlaying() {
+        let center = MPNowPlayingInfoCenter.default()
+        guard let t = current else {
+            center.nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: t.title,
+            MPMediaItemPropertyArtist: t.artist,
+            MPMediaItemPropertyAlbumTitle: t.album,
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+        ]
+        if let a = artwork, a.id == t.id { info[MPMediaItemPropertyArtwork] = Self.artwork(a.image) }
+        center.nowPlayingInfo = info
+        center.playbackState = isPlaying ? .playing : .paused
+        if artwork?.id != t.id, let thumb = t.thumb, let ep {
+            let id = t.id
+            Task {
+                if let img = await ImageCache.shared.image(thumb, size: 600, ep: ep), self.current?.id == id {
+                    self.artwork = (id, img)
+                    self.updateNowPlaying()
+                }
+            }
+        }
+    }
+
+    // MARK: - remember the queue
+
+    private struct SavedQueue: Codable {
+        var queue: [Track]
+        var index: Int
+        var position: Double
+        var from: String
+    }
+
+    private func saveQueue() {
+        guard !queue.isEmpty else { return }
+        let s = SavedQueue(queue: Array(queue.prefix(1000)), index: min(index, 999), position: position, from: playingFrom)
+        let url = queueURL
+        Task.detached(priority: .utility) {
+            if let d = try? JSONEncoder().encode(s) { try? d.write(to: url, options: .atomic) }
+        }
+    }
+
+    private func restoreQueue() {
+        guard let d = try? Data(contentsOf: queueURL), let s = try? JSONDecoder().decode(SavedQueue.self, from: d),
+              s.queue.indices.contains(s.index) else { return }
+        queue = s.queue
+        index = s.index
+        position = s.position
+        duration = s.queue[s.index].duration
+        playingFrom = s.from
+    }
+}
+
+/// Puts songs in an order a DJ would play them: small tempo steps, compatible keys, rising energy.
+enum DJSet {
+    static func cost(_ a: Analysis, _ b: Analysis) -> Double {
+        var c = 0.0
+        if let x = a.bpm, let y = b.bpm {
+            var r = y / x
+            if r > 1.45 { r /= 2 } else if r < 0.69 { r *= 2 }
+            c += abs(log(r)) * 100 * 0.5
+        } else {
+            c += 4
+        }
+        if let k = Camelot.compat(a.key, b.key) { c += (1 - k) * 5 } else { c += 2 }
+        let d = b.songEnergy - a.songEnergy
+        c += max(0, -d - 2) * 0.4 + max(0, d - 4) * 0.2
+        return c
+    }
+
+    static func order(_ tracks: [Track], analyses: [String: Analysis], after: Analysis?) -> [Track] {
+        var known = tracks.filter { analyses[$0.id] != nil }
+        let unknown = tracks.filter { analyses[$0.id] == nil }
+        var out: [Track] = []
+        var cur = after
+        if cur == nil, let first = known.min(by: { (analyses[$0.id]?.bpm ?? 999) < (analyses[$1.id]?.bpm ?? 999) }) {
+            out.append(first)
+            known.removeAll { $0.id == first.id }
+            cur = analyses[first.id]
+        }
+        while !known.isEmpty, let c = cur {
+            var bi = 0
+            var bc = Double.infinity
+            for (i, t) in known.enumerated() {
+                guard let an = analyses[t.id] else { continue }
+                let v = cost(c, an)
+                if v < bc {
+                    bc = v
+                    bi = i
+                }
+            }
+            let t = known.remove(at: bi)
+            out.append(t)
+            cur = analyses[t.id]
+        }
+        return out + known + unknown
+    }
+}

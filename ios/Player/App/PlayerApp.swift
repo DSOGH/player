@@ -1,0 +1,69 @@
+import SwiftUI
+
+@main
+struct PlayerApp: App {
+    @StateObject private var app = AppModel.shared
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environmentObject(app)
+                .environmentObject(app.player)
+                .environmentObject(app.library)
+                .environmentObject(Settings.shared)
+                .preferredColorScheme(.dark)
+                .tint(Theme.accent)
+        }
+    }
+}
+
+enum Theme {
+    static let accent = Color(red: 250 / 255, green: 45 / 255, blue: 72 / 255)
+    static let accent2 = Color(red: 140 / 255, green: 70 / 255, blue: 255 / 255)
+    static let bg = Color(red: 14 / 255, green: 14 / 255, blue: 18 / 255)
+    static let card = Color(red: 28 / 255, green: 28 / 255, blue: 35 / 255)
+    static let card2 = Color(red: 38 / 255, green: 38 / 255, blue: 46 / 255)
+    static let text2 = Color.white.opacity(0.62)
+    static let text3 = Color.white.opacity(0.38)
+}
+
+extension FileManager {
+    static var appSupport: URL {
+        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Player", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+    static var caches: URL {
+        let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Player", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+}
+
+func clamp<T: Comparable>(_ v: T, _ lo: T, _ hi: T) -> T { min(hi, max(lo, v)) }
+
+func formatTime(_ s: Double) -> String {
+    guard s.isFinite, s >= 0 else { return "0:00" }
+    let t = Int(s.rounded(.down))
+    if t >= 3600 { return String(format: "%d:%02d:%02d", t / 3600, (t / 60) % 60, t % 60) }
+    return String(format: "%d:%02d", t / 60, t % 60)
+}
+
+/// Stable string hash (Swift's own hashValue changes every launch)
+func stableHash(_ s: String) -> UInt64 {
+    var h: UInt64 = 5381
+    for b in s.utf8 { h = (h &* 33) &+ UInt64(b) }
+    return h
+}
+
+/// Tiny seeded random generator so a mix decision stays the same for the same pair of songs
+struct SeededRandom {
+    private var state: UInt64
+    init(_ seed: UInt64) { state = seed == 0 ? 0x9E3779B97F4A7C15 : seed }
+    mutating func next() -> Double {
+        state ^= state << 13; state ^= state >> 7; state ^= state << 17
+        return Double(state % 1_000_000) / 1_000_000
+    }
+}
