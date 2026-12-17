@@ -103,9 +103,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete ios-latest -y --cleanup-tag || true
           assets="ios/Player.ipa ios/source.json ios/icon.png"
           [ -f ios/Player-CarPlay.ipa ] && assets="$assets ios/Player-CarPlay.ipa"
+          # GitHub sometimes answers 500 here: try a few times; if the old release won't go, replace its files
+          for i in 1 2 3; do
+            gh release delete ios-latest -y --cleanup-tag && break
+            gh release view ios-latest >/dev/null 2>&1 || break
+            sleep 10
+          done
+          if gh release view ios-latest >/dev/null 2>&1; then
+            gh release upload ios-latest $assets --clobber
+            exit 0
+          fi
           gh release create ios-latest $assets \
             --title "Player for iOS (latest build)" \
             --notes "Build from ${GITHUB_SHA::7}. Player.ipa: unsigned, install with AltStore, SideStore or Sideloadly. Add this as a source to get updates: https://github.com/${GITHUB_REPOSITORY}/releases/download/ios-latest/source.json. Player-CarPlay.ipa: carries the CarPlay permission in its signature, for TrollStore (or a signer that keeps an app's entitlements)." \
