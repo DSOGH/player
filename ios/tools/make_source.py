@@ -17,7 +17,7 @@ with open(os.path.join(app, "Info.plist"), "rb") as f:
     info = plistlib.load(f)
 
 bundle = info.get("CFBundleIdentifier", "com.dsogh.player")
-min_os = info.get("MinimumOSVersion", "16.0")
+min_os = info.get("MinimumOSVersion", "17.0")
 # what the app asks permission for, as the app itself words it
 privacy = {k: v for k, v in info.items() if k.startswith("NS") and k.endswith("UsageDescription")}
 size = os.path.getsize(ipa)
@@ -25,7 +25,7 @@ date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ
 icon = f"{base}/icon.png"
 tint = "#FF2D55"
 blurb = ("Your Plex music, mixed like a DJ: beat-matched blends, echo-outs and filter fades between every song, "
-         "an AI DJ voice, offline downloads, friends, Car mode and CarPlay.")
+         "an AI DJ voice, offline downloads, friends, widgets, Siri, Car mode and CarPlay.")
 
 source = {
     "name": "DSOGH Player",
@@ -58,7 +58,7 @@ source = {
                     "minOSVersion": min_os,
                 }
             ],
-            "appPermissions": {"entitlements": [], "privacy": privacy},
+            "appPermissions": {"entitlements": ["com.apple.security.application-groups"], "privacy": privacy},
             # the same, for sideloading apps that read the older format
             "version": version,
             "versionDate": date,

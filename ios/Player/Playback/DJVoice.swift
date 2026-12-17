@@ -331,9 +331,10 @@ final class DJVoice: NSObject {
     static func bestSystemVoices() -> [AVSpeechSynthesisVoice] {
         AVSpeechSynthesisVoice.speechVoices()
             .filter { v in
+                // your own Personal Voice (once you allow it) is always offered
+                if v.voiceTraits.contains(.isPersonalVoice) { return true }
                 guard v.language.hasPrefix("en") else { return false }
-                if #available(iOS 17.0, *) { return !v.voiceTraits.contains(.isNoveltyVoice) }
-                return true
+                return !v.voiceTraits.contains(.isNoveltyVoice)
             }
             .sorted { a, b in
                 func score(_ v: AVSpeechSynthesisVoice) -> Int {
@@ -346,6 +347,15 @@ final class DJVoice: NSObject {
                 return score(a) > score(b)
             }
     }
+
+    /// asks to use the Personal Voice you made in Settings › Accessibility › Personal Voice
+    static func askForPersonalVoice() async -> Bool {
+        await withCheckedContinuation { c in
+            AVSpeechSynthesizer.requestPersonalVoiceAuthorization { c.resume(returning: $0 == .authorized) }
+        }
+    }
+
+    static var personalVoiceAllowed: Bool { AVSpeechSynthesizer.personalVoiceAuthorizationStatus == .authorized }
 
     static var hasNaturalSystemVoice: Bool { bestSystemVoices().first.map { $0.quality != .default } ?? false }
 }

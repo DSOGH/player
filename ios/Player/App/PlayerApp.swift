@@ -24,7 +24,12 @@ struct PlayerApp: App {
                 .onOpenURL { url in
                     // dsoghplayer://friend/<code>, or a website friend link
                     let s = url.absoluteString
-                    if url.scheme == "dsoghplayer", url.host == "chat" {
+                    if url.scheme == "dsoghplayer", url.host == "nowplaying" {
+                        // tapped the Now Playing widget
+                        if app.player.current != nil { app.player.showNowPlaying = true }
+                    } else if url.scheme == "dsoghplayer", url.host == "replay" {
+                        app.open(.replay)
+                    } else if url.scheme == "dsoghplayer", url.host == "chat" {
                         // tapped a ntfy alert: open that chat
                         Notifier.openChat(url.lastPathComponent)
                     } else if let w = PlaylistLink.parse(url) {
@@ -65,9 +70,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         Notifier.register()
         Notifier.shared.start()
         AccentLive.shared.apply(Settings.shared.accent)
+        WidgetBridge.shared.start()
         // iOS often closes the app without telling it: clear what the last run played
         if Settings.shared.cleanOnClose { TrackCache.wipeStreamed(before: Date()) }
         return true
+    }
+
+    /// the phone's window gets a delegate that hears Home Screen quick actions; CarPlay keeps its own
+    func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        guard connectingSceneSession.role == .windowApplication else { return connectingSceneSession.configuration }
+        let c = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        c.delegateClass = QuickActionSceneDelegate.self
+        return c
     }
 
     func applicationWillTerminate(_ application: UIApplication) {

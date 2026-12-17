@@ -62,6 +62,13 @@ jobs:
         run: |
           rm -rf Payload && mkdir Payload
           cp -R build/Release-iphoneos/Player.app Payload/
+          # ad-hoc sign with the app group, so SideStore / AltStore give the app and its widgets a shared folder
+          for x in Payload/Player.app/PlugIns/*.appex; do
+            [ -d "$x" ] && codesign --force --sign - --timestamp=none --entitlements PlayerWidgets/PlayerWidgets.entitlements "$x"
+          done
+          codesign --force --sign - --timestamp=none --entitlements Player/Player.entitlements Payload/Player.app
+          codesign -d --entitlements - Payload/Player.app || true
+          ls Payload/Player.app/PlugIns || true
           zip -qry Player.ipa Payload
           ls -lh Player.ipa
 
@@ -71,6 +78,9 @@ jobs:
         run: |
           rm -rf cp && mkdir -p cp/Payload
           cp -R build/Release-iphoneos/Player.app cp/Payload/
+          for x in cp/Payload/Player.app/PlugIns/*.appex; do
+            [ -d "$x" ] && codesign --force --sign - --timestamp=none --entitlements PlayerWidgets/PlayerWidgets.entitlements "$x"
+          done
           codesign --force --sign - --timestamp=none --entitlements CarPlay.entitlements cp/Payload/Player.app
           codesign -d --entitlements - cp/Payload/Player.app || true
           (cd cp && zip -qry ../Player-CarPlay.ipa Payload)

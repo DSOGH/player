@@ -271,6 +271,7 @@ struct VoiceSettingsView: View {
     @State private var elevenVoices: [VoiceOption] = []
     @State private var elevenCredits: (used: Int, limit: Int)?
     @State private var pasted = ""
+    @State private var personalAllowed = false
     @ObservedObject private var status = VoiceStatus.shared
 
     /// the DJ picks that are on your account (all of them until the account list has loaded)
@@ -306,6 +307,27 @@ struct VoiceSettingsView: View {
                     Text(DJVoice.hasNaturalSystemVoice
                          ? "Premium voices sound the most natural."
                          : "For a much more natural voice, download a Premium one: Settings › Accessibility › Spoken Content › Voices › English, then pick one marked Premium (like Zoe or Evan). It's free.")
+                }
+                Section {
+                    if DJVoice.personalVoiceAllowed || personalAllowed {
+                        Label("Personal Voice allowed: pick it above", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(Theme.green)
+                    } else {
+                        Button {
+                            Task {
+                                personalAllowed = await DJVoice.askForPersonalVoice()
+                                if personalAllowed, let v = DJVoice.bestSystemVoices().first(where: { $0.voiceTraits.contains(.isPersonalVoice) }) {
+                                    settings.systemVoiceId = v.identifier
+                                }
+                            }
+                        } label: {
+                            Label("Use my Personal Voice", systemImage: "person.wave.2.fill")
+                        }
+                    }
+                } header: {
+                    Text("Your own voice")
+                } footer: {
+                    Text("The DJ can talk in your voice: make a Personal Voice in Settings › Accessibility › Personal Voice, then allow it here. Siri's own voices can't be used: Apple keeps them for Siri, so no other app can speak with them. Premium voices or ElevenLabs are the closest.")
                 }
             case .openRouter, .openAI:
                 keySection(settings.voiceEngine.keyName!, title: settings.voiceEngine == .openAI ? "OpenAI API key" : "OpenRouter API key")
@@ -451,6 +473,7 @@ struct VoiceSettingsView: View {
 
     private func quality(_ v: AVSpeechSynthesisVoice) -> String {
         switch v.quality {
+        case _ where v.voiceTraits.contains(.isPersonalVoice): return "Personal Voice"
         case .premium: return "Premium"
         case .enhanced: return "Enhanced"
         default: return "Basic"

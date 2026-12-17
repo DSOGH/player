@@ -2,7 +2,7 @@ name: Player
 options:
   bundleIdPrefix: com.dsogh
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "17.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -21,6 +21,13 @@ targets:
     platform: iOS
     sources:
       - path: Player
+      - path: Shared
+    dependencies:
+      - target: PlayerWidgets
+    entitlements:
+      path: Player/Player.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.dsogh.player]
     info:
       path: Player/Info.plist
       properties:
@@ -49,6 +56,19 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         ITSAppUsesNonExemptEncryption: false
+        UIApplicationShortcutItems:
+          - UIApplicationShortcutItemType: com.dsogh.player.dj
+            UIApplicationShortcutItemTitle: Start the DJ
+            UIApplicationShortcutItemIconSymbolName: dial.medium.fill
+          - UIApplicationShortcutItemType: com.dsogh.player.liked
+            UIApplicationShortcutItemTitle: Liked Songs
+            UIApplicationShortcutItemIconSymbolName: heart.fill
+          - UIApplicationShortcutItemType: com.dsogh.player.resume
+            UIApplicationShortcutItemTitle: Resume
+            UIApplicationShortcutItemIconSymbolName: play.fill
+          - UIApplicationShortcutItemType: com.dsogh.player.search
+            UIApplicationShortcutItemTitle: Search
+            UIApplicationShortcutItemIconSymbolName: magnifyingglass
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
           UISceneConfigurations:
@@ -65,3 +85,31 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         ENABLE_PREVIEWS: "NO"
         GENERATE_INFOPLIST_FILE: "NO"
+
+  PlayerWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: PlayerWidgets
+      - path: Shared
+    entitlements:
+      path: PlayerWidgets/PlayerWidgets.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.dsogh.player]
+    info:
+      path: PlayerWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: Player
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.dsogh.player.widgets
+        PRODUCT_NAME: PlayerWidgets
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WIDGET
+        GENERATE_INFOPLIST_FILE: "NO"
+        APPLICATION_EXTENSION_API_ONLY: "YES"
+        SKIP_INSTALL: "YES"
