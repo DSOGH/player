@@ -67,6 +67,7 @@ jobs:
         run: |
           python3 tools/make_shortcuts.py build/shortcuts-unsigned
           RH_KEY=$(printf '%s' "$RH_KEY" | tr -d '[:space:]')
+          [ -n "$RH_KEY" ] && echo "::add-mask::$RH_KEY"
           out=build/Release-iphoneos/Player.app/Shortcuts
           mkdir -p "$out"
           for f in build/shortcuts-unsigned/*.shortcut; do
