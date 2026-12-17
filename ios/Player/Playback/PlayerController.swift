@@ -96,6 +96,10 @@ final class PlayerController: ObservableObject {
     private var loadToken = 0
     private var prepToken = 0
     private var preparedFor: String?
+    private var prepFailures = 0
+    private var lastPrepKick: Double = 0
+    /// where the playing song really was, and when (a stopped engine reports where the song's segment began)
+    private var livePos: (pos: Double, at: Double)?
     private var ticker: Timer?
     private var mixCount = 0
     private var recentStyles: [MixPlan.Style] = []
@@ -294,7 +298,9 @@ final class PlayerController: ObservableObject {
 
     // MARK: - loading
 
-    private func startCurrent(at pos: Double, autoplay: Bool) {
+    /// `quick`: the last song ran out before this one was ready, so play as soon as it's downloaded
+    /// and measure it afterwards (instead of more silence while it's analysed)
+    private func startCurrent(at pos: Double, autoplay: Bool, quick: Bool = false) {
         cancelMix()
         mixNowWaiting = false
         loadToken += 1
@@ -321,7 +327,8 @@ final class PlayerController: ObservableObject {
             do {
                 let url = try await TrackCache.shared.fetch(t, ep: ep)
                 guard token == loadToken else { return }
-                let an = await AnalysisStore.shared.analyze(t, url: url)
+                var an = await AnalysisStore.shared.cached(t.id)
+                if an == nil, !quick { an = await AnalysisStore.shared.analyze(t, url: url) }
                 guard token == loadToken else { return }
                 let d = deck
                 try d.load(url: url, track: t, engine: engine.engine)
@@ -387,7 +394,8 @@ final class PlayerController: ObservableObject {
                 let an = await AnalysisStore.shared.analyze(next, url: url)
                 if deck.analysis == nil, deck.track?.id == cur.id, let u = deck.url {
                     deck.analysis = await AnalysisStore.shared.analyze(cur, url: u)
-                    if current?.id == cur.id { analysisNow = deck.analysis; level(deck) }
+                    // (the volume isn't re-levelled while it plays: a jump would be worse than being a bit off)
+                    if current?.id == cur.id { analysisNow = deck.analysis; if !isPlaying { level(deck) } }
                 }
                 guard token == prepToken, current?.id == cur.id, nextTrack?.id == next.id, activeMix == nil else { return }
                 let o = other
@@ -398,16 +406,27 @@ final class PlayerController: ObservableObject {
                 level(o)
                 analysisNext = an
                 preparedFor = next.id
+                prepFailures = 0
                 makePlans()
                 if mixNowWaiting {
                     mixNowWaiting = false
                     mixNow()
                 }
             } catch {
-                // it'll be loaded when it's its turn
-                if token == prepToken, mixNowWaiting {
+                guard token == prepToken else { return }
+                if mixNowWaiting {
                     mixNowWaiting = false
                     self.next(userSkip: false)
+                    return
+                }
+                // a dropped connection shouldn't mean silence at the end of this song: try again shortly
+                prepFailures += 1
+                guard prepFailures <= 5 else { return }
+                let wait = UInt64(min(20, 2 + prepFailures * 3)) * 1_000_000_000
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: wait)
+                    guard let self, token == self.prepToken, self.preparedFor == nil, self.activeMix == nil else { return }
+                    self.prepareNext()
                 }
             }
         }
@@ -507,6 +526,13 @@ final class PlayerController: ObservableObject {
         guard deck.isLoaded else { return }
         let pos = deck.position
         if !isLoading, abs(pos - position) > 0.04 { position = pos }
+        if deck.isPlaying { livePos = (pos, CACurrentMediaTime()) }
+        // nearly at the end and the next song isn't on its way (a failed download, a changed queue): get it now
+        if isPlaying, activeMix == nil, preparedFor == nil, !preparing, nextTrack != nil, !isLoading,
+           duration - pos < 40, CACurrentMediaTime() - lastPrepKick > 8 {
+            lastPrepKick = CACurrentMediaTime()
+            prepareNext()
+        }
         if isPlaying { playedSeconds += 0.1 }
 
         if mixNowWaiting, CACurrentMediaTime() - mixNowAskedAt > 25 {
@@ -757,7 +783,7 @@ final class PlayerController: ObservableObject {
             prepareNext()
         } else {
             index = ni
-            startCurrent(at: 0, autoplay: true)
+            startCurrent(at: 0, autoplay: true, quick: true)
         }
     }
 
@@ -922,7 +948,11 @@ final class PlayerController: ObservableObject {
         let base = index
         guard base == start || base == start + 1 else { return }
         let ids = Set(upcoming.map(\.id))
-        let keep = base + 1 + queuedCount
+        // the next song is already downloaded (or on its way) for the mix: leave it where it is,
+        // or swapping it now can leave a gap of silence at the end of this song
+        let n = nextTrack?.id
+        let pinNext = queuedCount == 0 && n != nil && (preparedFor == n || (preparing && preparingId == n) || activeMix != nil)
+        let keep = base + 1 + queuedCount + (pinNext ? 1 : 0)
         let rest = queue.dropFirst(keep).filter { ids.contains($0.id) }
         guard rest.count >= 2, activeMix == nil else { return }
         let others = queue.dropFirst(keep).filter { !ids.contains($0.id) }
@@ -1030,22 +1060,55 @@ final class PlayerController: ObservableObject {
         }
     }
 
+    /// iOS stopped the audio engine (headphones / Bluetooth / car switching, another app's sound):
+    /// start it again from where the music really was. A mix in progress lands on the next song,
+    /// at the point it had reached.
     private func engineReset() {
         let wasPlaying = isPlaying
-        let pos = deck.position
-        if !dropPendingMix() { forceFinishMix() }
+        var pos = position
+        if let lp = livePos, CACurrentMediaTime() - lp.at < 2 {
+            pos = lp.pos + (CACurrentMediaTime() - lp.at)
+        }
+        var mixed = false
+        if let m = activeMix {
+            let t = m.elapsed
+            if t < -0.05 || t < m.plan.bEntryOffset {
+                // the next song hadn't come in yet: stay on this one and plan again
+                automator.stop()
+                m.b.stop()
+                m.a.apply(.neutral)
+                m.b.apply(.neutral)
+                activeMix = nil
+                mixing = nil
+                if t >= 0 { pos = m.plan.mixStart + t }
+            } else {
+                let bPos = m.plan.bStart + (t - m.plan.bEntryOffset) * m.plan.rate
+                automator.stop()
+                m.a.unload()
+                m.a.apply(.neutral)
+                m.b.apply(.neutral)
+                if !m.handedOver { handover(m) }
+                activeMix = nil
+                mixing = nil
+                mixCount += 1
+                pos = bPos
+                mixed = true
+            }
+        }
         guard deck.isLoaded else { return }
-        deck.schedule(from: pos)
+        deck.schedule(from: min(pos, max(0, deck.duration - 0.5)))
+        position = deck.position
         if wasPlaying {
             do {
                 try engine.start()
                 deck.play()
+                isPlaying = true
             } catch {
                 isPlaying = false
-                updateNowPlaying()
             }
         }
-        makePlans()
+        updateNowPlaying()
+        if mixed { prepareNext() } else { makePlans() }
     }
 
     private nonisolated static func artwork(_ img: UIImage) -> MPMediaItemArtwork {
