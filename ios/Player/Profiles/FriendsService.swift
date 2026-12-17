@@ -293,13 +293,24 @@ final class FriendsService: ObservableObject {
 
     /// put an invite up for a round code (kept by the relay for about 12 hours)
     func publishRing(token: UInt64, code: String) async -> Bool {
+        await publishRingStatus(token: token, code: code) == nil
+    }
+
+    /// puts the round code's invite up, trying a few times; nil when it worked, else why not
+    func publishRingStatus(token: UInt64, code: String) async -> String? {
         let parts = Self.ringParts(token)
         let iv = Codec.randomBytes(12)
         guard let plain = JSONTools.data(["code": code, "at": Date().timeIntervalSince1970 * 1000] as JSONDict),
               let nonce = try? AES.GCM.Nonce(data: iv), let box = try? AES.GCM.seal(plain, using: parts.key, nonce: nonce),
               let env = JSONTools.data(["v": 1, "iv": Codec.b64u(iv), "c": Codec.b64u(box.ciphertext + box.tag)] as JSONDict),
-              let text = String(data: env, encoding: .utf8) else { return false }
-        return await post(parts.topic, text, cache: true)
+              let text = String(data: env, encoding: .utf8) else { return "couldn't lock the code" }
+        var why: String?
+        for wait in [0.0, 2, 5] {
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9)) }
+            why = await postStatus(parts.topic, text, cache: true)
+            if why == nil || why?.hasPrefix("the free relay") == true { break }
+        }
+        return why
     }
 
     /// the invite behind a scanned round code
@@ -418,14 +429,35 @@ final class FriendsService: ObservableObject {
     }
 
     private func post(_ topic: String, _ body: String, cache: Bool) async -> Bool {
-        guard let url = URL(string: "\(relay)/\(topic)") else { return false }
+        await postStatus(topic, body, cache: cache) == nil
+    }
+
+    /// nil when it went through, else why not (in words)
+    private func postStatus(_ topic: String, _ body: String, cache: Bool) async -> String? {
+        guard let url = URL(string: "\(relay)/\(topic)") else { return "the relay address in Settings › Friends isn't valid" }
         var r = URLRequest(url: url, timeoutInterval: 15)
         r.httpMethod = "POST"
         r.httpBody = Data(body.utf8)
         if cache { r.setValue("yes", forHTTPHeaderField: "X-Cache") }
-        guard let res = try? await URLSession.shared.data(for: r) else { return false }
-        return ((res.1 as? HTTPURLResponse)?.statusCode ?? 0) < 300
+        let res: (Data, URLResponse)
+        do { res = try await URLSession.shared.data(for: r) } catch {
+            let e = error as NSError
+            if e.code == NSURLErrorNotConnectedToInternet { return "no internet connection" }
+            if e.code == NSURLErrorTimedOut { return "the relay didn't answer in time" }
+            return "couldn't reach the relay (\(e.localizedDescription))"
+        }
+        let code = (res.1 as? HTTPURLResponse)?.statusCode ?? 0
+        if code < 300 { lastRelayStatus = nil; return nil }
+        lastRelayStatus = code
+        switch code {
+        case 429: return "the free relay's limit for your network is used up for now (too many messages today). Try again later, or turn off “Show friends what I'm playing”"
+        case 413: return "the message was too big for the relay"
+        default: return "the relay said \(code)"
+        }
     }
+
+    /// the last error code from the relay (429 = sending too much)
+    private(set) var lastRelayStatus: Int?
 
     /// Wakes the friend's phone through the ntfy app (if they use it) with who it's from, never what it says:
     /// the message itself stays encrypted. Tapping it opens the chat in Player.
@@ -508,7 +540,9 @@ final class FriendsService: ObservableObject {
     /// "listening to" for your friends (only if it's switched on)
     func shareNowPlaying(_ t: Track) {
         guard me != nil, Settings.shared.shareNowPlaying, !list.isEmpty else { return }
-        if let s = npSent, s.id == t.id, Date().timeIntervalSince(s.at) < 20 { return }
+        if let s = npSent, s.id == t.id, Date().timeIntervalSince(s.at) < 600 { return }
+        // the free relay allows a few hundred messages a day: after it says no, rest for a while
+        if lastRelayStatus == 429, let s = npSent, Date().timeIntervalSince(s.at) < 1800 { return }
         npSent = (t.id, Date())
         for f in list { Task { await send(f, ["type": "np", "title": t.title, "artist": t.artist], store: false) } }
     }

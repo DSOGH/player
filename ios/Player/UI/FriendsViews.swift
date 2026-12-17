@@ -512,6 +512,7 @@ struct InviteSheet: View {
     @State private var copied = false
     @State private var token = RingCode.newToken()
     @State private var posted: Bool?
+    @State private var postProblem: String?
     @State private var showQR = false
 
     var body: some View {
@@ -543,8 +544,12 @@ struct InviteSheet: View {
                             Text(showQR ? "Scan with Player, the website, or the Camera app" : "Scan in Player › Friends › Scan a code")
                                 .font(.footnote).foregroundStyle(Theme.text2)
                             if !showQR, posted == false {
-                                Text("Couldn’t get the round code ready (no connection?). The QR code still works.")
+                                Text("Couldn’t get the round code ready: \(postProblem ?? "no connection?"). The QR code and AirDrop still work.")
                                     .font(.caption).foregroundStyle(.orange).multilineTextAlignment(.center).padding(.horizontal, 30)
+                                Button("Try again") { publish() }
+                                    .font(.caption.weight(.semibold))
+                            } else if !showQR, posted == nil {
+                                Text("Getting the round code ready…").font(.caption).foregroundStyle(Theme.text3)
                             }
                         }
                         if let url = URL(string: invite.link) {
@@ -580,10 +585,19 @@ struct InviteSheet: View {
                 if !friends.ready { friends.setup(name: profiles.active?.name ?? "Me") }
                 if invite == nil, let inv = friends.createInvite() {
                     invite = inv
-                    let t = token
-                    Task { posted = await friends.publishRing(token: t, code: inv.code) }
+                    publish()
                 }
             }
+        }
+    }
+
+    private func publish() {
+        guard let inv = invite else { return }
+        posted = nil
+        let t = token
+        Task {
+            postProblem = await friends.publishRingStatus(token: t, code: inv.code)
+            posted = postProblem == nil
         }
     }
 }
