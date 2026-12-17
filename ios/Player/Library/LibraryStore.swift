@@ -375,8 +375,21 @@ final class LibraryStore: ObservableObject {
     var onRepeat: [Track] {
         let since = Date().timeIntervalSince1970 - 30 * 86400
         var counts: [String: Int] = [:]
-        for p in user.plays.suffix(3000) where p.t >= since { counts[p.k, default: 0] += 1 }
-        return counts.filter { $0.value >= 2 }.sorted { $0.value > $1.value }.compactMap { trackById[$0.key] }.prefix(30).map { $0 }
+        var lastPlay: [String: Double] = [:]
+        for p in user.plays.suffix(3000) where p.t >= since {
+            counts[p.k, default: 0] += 1
+            lastPlay[p.k] = max(lastPlay[p.k] ?? 0, p.t)
+        }
+        // a fixed order (most played, then most recent, then by id): songs with the same count used to swap
+        // places every time the screen redrew
+        return counts.filter { $0.value >= 2 }
+            .sorted { a, b in
+                if a.value != b.value { return a.value > b.value }
+                let la = lastPlay[a.key] ?? 0, lb = lastPlay[b.key] ?? 0
+                if la != lb { return la > lb }
+                return a.key < b.key
+            }
+            .compactMap { trackById[$0.key] }.prefix(30).map { $0 }
     }
 
     func tracks(in album: Album) -> [Track] { tracksByAlbum[album.id] ?? [] }

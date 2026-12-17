@@ -98,7 +98,8 @@ struct HomeView: View {
                                 ForEach(library.onRepeat) { t in
                                     Button { player.play(library.onRepeat, start: library.onRepeat.firstIndex(of: t) ?? 0, from: "On repeat") } label: {
                                         VStack(alignment: .leading, spacing: 5) {
-                                            ArtworkView(thumb: t.thumb, size: 300).frame(width: 140)
+                                            ArtworkView(thumb: t.thumb, size: 300, corner: 12).frame(width: 140, height: 140)
+                                                .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
                                             Text(t.title).font(.subheadline.weight(.medium)).lineLimit(1).frame(width: 140, alignment: .leading)
                                             Text(t.artist).font(.caption).foregroundStyle(Theme.text2).lineLimit(1).frame(width: 140, alignment: .leading)
                                         }
@@ -268,18 +269,28 @@ struct DJCard: View {
                     Label("\(settings.djStyle.title)\(settings.voice == .off ? "" : " · Voice on")", systemImage: "slider.horizontal.3")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 14).padding(.vertical, 11)
-                        .background(.white.opacity(0.18), in: Capsule())
+                        .glassSurface(Capsule(), tint: .white, interactive: true)
                         .foregroundStyle(.white)
                 }
             }
         }
         .padding(18)
         .foregroundStyle(.white)
-        .background(
-            LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing),
-            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-        )
-        .shadow(color: Theme.accent.opacity(0.35), radius: 20, y: 8)
+        .background {
+            ZStack {
+                LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing)
+                // a soft light that drifts across while music plays
+                TimelineView(.animation(minimumInterval: 1 / 20, paused: !player.isPlaying)) { ctx in
+                    let t = ctx.date.timeIntervalSinceReferenceDate
+                    RadialGradient(colors: [.white.opacity(0.28), .clear], center: UnitPoint(x: 0.5 + 0.45 * cos(t / 4), y: 0.3 + 0.35 * sin(t / 5)),
+                                   startRadius: 4, endRadius: 220)
+                }
+                LinearGradient(colors: [.white.opacity(0.14), .clear], startPoint: .top, endPoint: .center)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        }
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(.white.opacity(0.18), lineWidth: 0.8))
+        .shadow(color: Theme.accent.opacity(0.4), radius: 24, y: 10)
         .sheet(isPresented: $starting) { DJStartView().presentationDetents([.large]) }
     }
 }
@@ -299,15 +310,21 @@ struct QuickGrid: View {
     }
 
     private var items: [Item] {
-        var out = [Item(id: "liked", title: "Liked Songs", route: .liked, art: AnyView(LikedArt(size: 54)))]
+        var out = [Item(id: "liked", title: "Liked Songs", route: .liked,
+                        art: AnyView(TileArt(icon: "heart.fill", colors: [Color(hex: "#5b2bf0"), Color(hex: "#9ec0ff")])))]
         for p in library.userPlaylists.prefix(5) {
-            out.append(Item(id: p.id, title: p.name, route: .userPlaylist(p.id), art: AnyView(PlaylistMosaic(tracks: library.tracks(in: p), size: 54))))
+            out.append(Item(id: p.id, title: p.name, route: .userPlaylist(p.id), art: AnyView(
+                PlaylistMosaic(tracks: library.tracks(in: p), size: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: 48 * 0.22, style: .continuous)))))
         }
         if out.count < 6, !DownloadStore.shared.done.isEmpty {
-            out.append(Item(id: "downloads", title: "Downloads", route: .downloads, art: AnyView(DownloadsArt(size: 54))))
+            out.append(Item(id: "downloads", title: "Downloads", route: .downloads,
+                            art: AnyView(TileArt(icon: "arrow.down", colors: [Theme.green, Color(hex: "#0b6b45")]))))
         }
-        if out.count % 2 == 1 { out.append(Item(id: "history", title: "Recently played", route: .history, art: AnyView(
-            Rectangle().fill(Theme.card2).overlay(Image(systemName: "clock.arrow.circlepath").foregroundStyle(Theme.accent)).frame(width: 54, height: 54)))) }
+        if out.count % 2 == 1 {
+            out.append(Item(id: "history", title: "Recently played", route: .history,
+                            art: AnyView(TileArt(icon: "clock.arrow.circlepath", colors: [Color(hex: "#ff8a3d"), Color(hex: "#e0245e")]))))
+        }
         return out
     }
 
@@ -317,15 +334,16 @@ struct QuickGrid: View {
                 NavigationLink(value: it.route) {
                     HStack(spacing: 10) {
                         it.art
-                        Text(it.title).font(.footnote.weight(.bold)).lineLimit(2).multilineTextAlignment(.leading)
+                        Text(it.title).font(.subheadline.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
+                            .minimumScaleFactor(0.85)
                         Spacer(minLength: 0)
                     }
-                    .frame(height: 54)
-                    .background(Theme.card2, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(6)
+                    .frame(height: 60)
+                    .glassSurface(RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: true)
                     .foregroundStyle(.white)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableStyle(scale: 0.96))
             }
         }
     }

@@ -341,8 +341,8 @@ struct MiniPlayer: View {
                 .padding(.vertical, 8)
                 MiniProgress(duration: player.duration)
             }
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(.white.opacity(0.08)))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .glassSurface(RoundedRectangle(cornerRadius: 18, style: .continuous), tint: Theme.accent)
             .padding(.horizontal, 8)
             .padding(.bottom, 4)
             .offset(x: drag)

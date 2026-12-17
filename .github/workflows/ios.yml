@@ -25,6 +25,12 @@ jobs:
           swiftc -O ios/Player/Profiles/RingCode.swift ios/Tests/RingCodeCheck/main.swift -o ringcheck
           ./ringcheck
 
+      - name: Use the newest Xcode (Liquid Glass needs the iOS 26 SDK)
+        run: |
+          x=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$x" ]; then sudo xcode-select -s "$x/Contents/Developer"; fi
+          xcodebuild -version
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

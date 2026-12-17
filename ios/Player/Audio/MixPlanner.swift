@@ -584,6 +584,8 @@ enum MixPerformer {
                 A.echoFeedback = 55
                 A.fader = fadeOut(seg(t, D, max(0.1, p.tail)))
             }
+            // the next song lands with its bass rolling in over a beat, under the echo (instead of all at once)
+            B.hp = sweep(160, 10, seg(t, D, max(0.2, beat)))
         case .washout:
             A.hp = sweep(10, 2500, seg(t, 0, D))
             A.echoWet = lerp(0, 35, seg(t, 0, D))
@@ -594,6 +596,7 @@ enum MixPerformer {
                 A.echoFeedback = 50
                 A.fader = fadeOut(seg(t, D, max(0.1, p.tail)))
             }
+            B.hp = sweep(160, 10, seg(t, D, max(0.2, beat)))
         case .brake:
             let x = seg(t, 0, D)
             A.spin = lerp(1, 0.25, powf(x, 0.8))

@@ -448,6 +448,8 @@ struct NowPlayingView: View {
         }
         .foregroundStyle(.white.opacity(0.85))
         .padding(.horizontal, 8)
+        .padding(.vertical, 2)
+        .glassSurface(Capsule())
     }
 
     private func panelButton(_ p: Panel, _ icon: String) -> some View {
@@ -551,7 +553,8 @@ struct MixChip: View {
                 Label(settings.transition.title, systemImage: settings.transition.icon)
                     .font(.footnote.weight(.semibold))
                     .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(Theme.accent.opacity(0.9), in: Capsule())
+                    .background(Theme.accent.opacity(0.85), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.8))
                     .foregroundStyle(.white)
             }
             Button(action: open) {
@@ -577,7 +580,7 @@ struct MixChip: View {
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.85))
                 .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(.white.opacity(0.1), in: Capsule())
+                .glassSurface(Capsule(), interactive: true)
             }
         }
     }
@@ -730,7 +733,7 @@ struct NextHint: View {
                         Button { player.hearMix() } label: {
                             Text("Hear it").font(.footnote.weight(.bold))
                                 .padding(.horizontal, 12).padding(.vertical, 6)
-                                .background(.white.opacity(0.18), in: Capsule())
+                                .glassSurface(Capsule(), tint: Theme.accent, interactive: true)
                                 .foregroundStyle(.white)
                         }
                         .buttonStyle(PressableStyle())
