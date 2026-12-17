@@ -14,7 +14,7 @@ struct AddSongToQueueIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard await IntentRunner.ready() else { return .result(dialog: "Open Player once to sign in first.") }
+        if let why = await IntentRunner.notReady() { return .result(dialog: "\(why)") }
         guard let t = IntentRunner.findSongs(song).first else {
             return .result(dialog: "I couldn't find “\(song)” in your library.")
         }
@@ -34,7 +34,7 @@ struct PlaySongIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard await IntentRunner.ready() else { return .result(dialog: "Open Player once to sign in first.") }
+        if let why = await IntentRunner.notReady() { return .result(dialog: "\(why)") }
         let p = AppModel.shared.player
         if let a = IntentRunner.findArtist(what) {
             p.playDJSet(a.tracks, from: "\(a.name) mix")
@@ -62,7 +62,7 @@ struct PlayPlaylistIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard await IntentRunner.ready() else { return .result(dialog: "Open Player once to sign in first.") }
+        if let why = await IntentRunner.notReady() { return .result(dialog: "\(why)") }
         let lib = AppModel.shared.library
         guard let pl = lib.userPlaylist(playlist.id), !lib.tracks(in: pl).isEmpty else {
             return .result(dialog: "That playlist is empty.")
@@ -125,9 +125,9 @@ struct StartDJIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard await IntentRunner.ready() else { return .result(dialog: "Open Player once to sign in first.") }
-        IntentRunner.startDJ()
-        return .result(dialog: "Starting the DJ.")
+        if let why = await IntentRunner.notReady() { return .result(dialog: "\(why)") }
+        let said = await IntentRunner.startDJ()
+        return .result(dialog: "\(said)")
     }
 }
 
@@ -135,9 +135,9 @@ struct PlayLikedIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Play Liked Songs"
 
     @MainActor
-    func perform() async throws -> some IntentResult {
-        await IntentRunner.quickPlay(.liked, playlistId: nil)
-        return .result()
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let said = await IntentRunner.quickPlay(.liked, playlistId: nil)
+        return .result(dialog: "\(said)")
     }
 }
 

@@ -61,11 +61,18 @@ struct TogglePlayIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Play or Pause"
     static let description = IntentDescription("Pauses Player, or carries on where it left off.")
 
-    func perform() async throws -> some IntentResult {
-        #if !WIDGET
-        await IntentRunner.togglePlay()
+    #if WIDGET
+    // the widget's copy only draws the button: Siri and Shortcuts use the app's own
+    static var isDiscoverable: Bool { false }
+    #endif
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        #if WIDGET
+        return .result(dialog: "Open Player to do that.")
+        #else
+        let said = await IntentRunner.togglePlay()
+        return .result(dialog: "\(said)")
         #endif
-        return .result()
     }
 }
 
@@ -73,22 +80,36 @@ struct NextSongIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Next Song"
     static let description = IntentDescription("Mixes into the next song.")
 
-    func perform() async throws -> some IntentResult {
-        #if !WIDGET
-        await IntentRunner.next()
+    #if WIDGET
+    // the widget's copy only draws the button: Siri and Shortcuts use the app's own
+    static var isDiscoverable: Bool { false }
+    #endif
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        #if WIDGET
+        return .result(dialog: "Open Player to do that.")
+        #else
+        let said = await IntentRunner.next()
+        return .result(dialog: "\(said)")
         #endif
-        return .result()
     }
 }
 
 struct PreviousSongIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Previous Song"
 
-    func perform() async throws -> some IntentResult {
-        #if !WIDGET
-        await IntentRunner.previous()
+    #if WIDGET
+    // the widget's copy only draws the button: Siri and Shortcuts use the app's own
+    static var isDiscoverable: Bool { false }
+    #endif
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        #if WIDGET
+        return .result(dialog: "Open Player to do that.")
+        #else
+        let said = await IntentRunner.previous()
+        return .result(dialog: "\(said)")
         #endif
-        return .result()
     }
 }
 
@@ -109,10 +130,17 @@ struct QuickPlayIntent: AudioPlaybackIntent {
         self.playlist = playlist
     }
 
-    func perform() async throws -> some IntentResult {
-        #if !WIDGET
-        await IntentRunner.quickPlay(kind, playlistId: playlist?.id)
+    #if WIDGET
+    // the widget's copy only draws the button: Siri and Shortcuts use the app's own
+    static var isDiscoverable: Bool { false }
+    #endif
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        #if WIDGET
+        return .result(dialog: "Open Player to do that.")
+        #else
+        let said = await IntentRunner.quickPlay(kind, playlistId: playlist?.id)
+        return .result(dialog: "\(said)")
         #endif
-        return .result()
     }
 }

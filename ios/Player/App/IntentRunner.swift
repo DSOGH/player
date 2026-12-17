@@ -16,48 +16,86 @@ enum IntentRunner {
         return !app.library.tracks.isEmpty
     }
 
-    static func togglePlay() async {
-        if app.player.current == nil {
-            _ = await ready()
-            if app.player.current == nil { startDJ(); return }
+    /// why nothing can play yet, or nil when it can
+    static func notReady() async -> String? {
+        if app.account?.server == nil { return "Open Player and sign in to Plex first." }
+        if await ready() { return nil }
+        if app.profiles.active == nil, !app.profiles.profiles.isEmpty { return "Open Player and pick your profile first." }
+        return "Your library is still loading. Open Player once, then try again."
+    }
+
+    /// waits a moment for music to actually start, and says so
+    static func started(_ what: String) async -> String {
+        for _ in 0..<40 {
+            if app.player.isPlaying { return what }
+            try? await Task.sleep(nanoseconds: 200_000_000)
         }
+        return app.player.current == nil ? "Couldn't start the music. Open Player and try again." : "\(what) It's loading."
+    }
+
+    @discardableResult
+    static func togglePlay() async -> String {
+        if app.player.current == nil {
+            if let why = await notReady() { return why }
+            if app.player.current == nil { return await startDJ() }
+        }
+        let was = app.player.isPlaying
         app.player.togglePlay()
+        return was ? "Paused." : await started("Playing.")
     }
 
-    static func next() async {
-        guard app.player.current != nil else { return }
+    @discardableResult
+    static func next() async -> String {
+        guard app.player.current != nil else { return "Nothing's playing." }
         app.player.next()
+        return "Next song."
     }
 
-    static func previous() async {
-        guard app.player.current != nil else { return }
+    @discardableResult
+    static func previous() async -> String {
+        guard app.player.current != nil else { return "Nothing's playing." }
         app.player.previous()
+        return "Going back."
     }
 
-    static func quickPlay(_ kind: QuickKind, playlistId: String?) async {
-        guard await ready() else { return }
+    @discardableResult
+    static func quickPlay(_ kind: QuickKind, playlistId: String?) async -> String {
+        if let why = await notReady() { return why }
         let lib = app.library, p = app.player
         switch kind {
         case .dj:
-            startDJ()
+            return await startDJ()
         case .liked:
             let t = lib.likedTracks
-            if t.isEmpty { startDJ() } else { p.play(t, from: "Liked Songs", shuffle: true) }
+            if t.isEmpty { return await startDJ() }
+            p.play(t, from: "Liked Songs", shuffle: true)
+            return await started("Playing your Liked Songs.")
         case .shuffle:
             p.play(Array(lib.tracks.shuffled().prefix(400)), from: "Your library")
+            return await started("Shuffling your library.")
         case .playlist:
             if let id = playlistId, let pl = lib.userPlaylist(id), !lib.tracks(in: pl).isEmpty {
                 p.play(lib.tracks(in: pl), from: pl.name)
-            } else {
-                startDJ()
+                return await started("Playing \(pl.name).")
             }
+            return await startDJ()
         case .resume:
-            if p.current == nil { startDJ() } else if !p.isPlaying { p.resume() }
+            if p.current == nil { return await startDJ() }
+            if !p.isPlaying { p.resume() }
+            return await started("Playing.")
         }
     }
 
+    /// starts the DJ and says how it went
+    @discardableResult
+    static func startDJ() async -> String {
+        guard startDJSet() else { return "There's nothing in your library to play yet." }
+        return await started("Starting the DJ.")
+    }
+
     /// a DJ set from what you like and play most, topped up from the whole library
-    static func startDJ() {
+    @discardableResult
+    static func startDJSet() -> Bool {
         let lib = app.library
         var seen = Set<String>()
         var pool: [Track] = []
@@ -67,8 +105,9 @@ enum IntentRunner {
         if pool.count < 40 {
             for t in lib.tracks.shuffled().prefix(200) where seen.insert(t.id).inserted { pool.append(t) }
         }
-        guard !pool.isEmpty else { return }
+        guard !pool.isEmpty else { return false }
         app.player.startDJ(Array(pool.shuffled().prefix(120)), from: "DJ")
+        return true
     }
 
     // MARK: finding what was said
