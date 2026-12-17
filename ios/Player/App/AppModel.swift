@@ -23,6 +23,8 @@ final class AppModel: ObservableObject {
     /// "Song details" for this song
     @Published var songInfo: Track?
     @Published var carMode = false
+    /// bumped when the highlight color changes, so every screen redraws in it
+    @Published var themeStamp = 0
     /// a friend code that arrived as a link (player://friend/… or a scanned QR)
     @Published var incomingFriendCode: String?
     /// the tab on screen, and each tab's pages (so the player can open an artist or album page)
@@ -35,6 +37,15 @@ final class AppModel: ObservableObject {
     let library = LibraryStore()
     let player: PlayerController
     let profiles = ProfileStore()
+
+    /// the server couldn't be reached because there was no network: try again when it's back
+    private var reconnect = false
+
+    func backOnline() {
+        guard reconnect, hasServer else { return }
+        reconnect = false
+        Task { await connect(sync: true) }
+    }
 
     private let accountURL = FileManager.appSupport.appendingPathComponent("account.json")
 
@@ -57,7 +68,10 @@ final class AppModel: ObservableObject {
         library.load()
         library.loadUser(UserDefaults.standard.string(forKey: "activeProfile") ?? "default")
         // (after init: the profile store reaches back into AppModel.shared)
-        Task { @MainActor in AppModel.shared.profiles.start() }
+        Task { @MainActor in
+            AppModel.shared.profiles.start()
+            DownloadStore.shared.watch(AppModel.shared.library)
+        }
         if account?.server != nil {
             Task { await connect(sync: true) }
         } else if account != nil {
@@ -153,7 +167,8 @@ final class AppModel: ObservableObject {
                 a.base = try await PlexAPI.pickConnection(s)
                 ok = true
             } catch {
-                errorText = error.localizedDescription
+                // no connection: downloads still play, and it connects by itself when the network is back
+                if DownloadStore.shared.online { errorText = error.localizedDescription } else { reconnect = true }
             }
         }
         account = a

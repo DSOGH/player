@@ -6,6 +6,7 @@ struct LibraryView: View {
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var app: AppModel
     @EnvironmentObject var profiles: ProfileStore
+    @ObservedObject private var downloads = DownloadStore.shared
     @State private var filter: Filter?
     @State private var sort: Sort = .recent
     @State private var newPlaylist = false
@@ -20,6 +21,9 @@ struct LibraryView: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+            OfflineBanner()
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             if filter == nil || filter == .playlists {
                 NavigationLink(value: Route.liked) {
                     row(title: "Liked Songs", sub: "Playlist · \(library.user.likes.count) songs", pinned: true) {
@@ -27,18 +31,16 @@ struct LibraryView: View {
                     }
                 }
                 .listRowBackground(Color.clear)
+                NavigationLink(value: Route.downloads) {
+                    row(title: "Downloads", sub: "\(downloads.done.count) songs on this phone", pinned: true) {
+                        DownloadsArt(size: 58)
+                    }
+                }
+                .listRowBackground(Color.clear)
                 ForEach(sortedUser) { p in
                     NavigationLink(value: Route.userPlaylist(p.id)) {
                         row(title: p.name, sub: "Playlist · \(profiles.active?.name ?? "You")") {
                             PlaylistMosaic(tracks: library.tracks(in: p), size: 58)
-                        }
-                    }
-                    .listRowBackground(Color.clear)
-                }
-                ForEach(sortedPlex) { p in
-                    NavigationLink(value: Route.playlist(p)) {
-                        row(title: p.title, sub: "Playlist · Plex\(p.smart ? " · Smart" : "") · \(p.count) songs") {
-                            ArtworkView(thumb: p.thumb, size: 160, corner: 6).frame(width: 58, height: 58)
                         }
                     }
                     .listRowBackground(Color.clear)
@@ -102,9 +104,6 @@ struct LibraryView: View {
         sort == .recent ? library.userPlaylists : library.userPlaylists.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    private var sortedPlex: [Playlist] {
-        sort == .recent ? library.playlists : library.playlists.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-    }
 
     private var chips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -148,6 +147,17 @@ struct LibraryView: View {
         NavigationLink(value: r) {
             Label { Text(title) } icon: { Image(systemName: icon).foregroundStyle(Theme.accent) }
         }
+    }
+}
+
+/// The Downloads cover: green with an arrow
+struct DownloadsArt: View {
+    let size: CGFloat
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.1, style: .continuous)
+            .fill(LinearGradient(colors: [Theme.green, Color(hex: "#0d5c3a")], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay(Image(systemName: "arrow.down.circle.fill").font(.system(size: size * 0.42)).foregroundStyle(.white))
+            .frame(width: size, height: size)
     }
 }
 
@@ -257,6 +267,7 @@ struct AlbumDetailView: View {
                     PillButton(title: "Shuffle", icon: "shuffle") { player.play(tracks, from: album.title, shuffle: true) }
                     PillButton(title: "DJ Set", icon: "dial.medium.fill") { player.playDJSet(tracks, from: "\(album.title) · DJ set") }
                 }
+                DownloadToggle(listId: "album:\(album.id)", title: album.title, thumb: album.thumb, tracks: tracks)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
@@ -411,13 +422,13 @@ struct SongsView: View {
 struct PlaylistsView: View {
     @EnvironmentObject var library: LibraryStore
     var body: some View {
-        List(library.playlists) { p in
-            NavigationLink(value: Route.playlist(p)) {
+        List(library.userPlaylists) { p in
+            NavigationLink(value: Route.userPlaylist(p.id)) {
                 HStack(spacing: 12) {
-                    ArtworkView(thumb: p.thumb, size: 160, corner: 6).frame(width: 56, height: 56)
+                    PlaylistMosaic(tracks: library.tracks(in: p), size: 56)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(p.title)
-                        Text("\(p.count) songs\(p.smart ? " · Smart" : "")").font(.caption).foregroundStyle(Theme.text2)
+                        Text(p.name)
+                        Text("\(p.trackIds.count) songs").font(.caption).foregroundStyle(Theme.text2)
                     }
                 }
             }
@@ -549,13 +560,6 @@ struct SearchView: View {
                         }
                     }
                 }
-                if !results.playlists.isEmpty {
-                    Section("Playlists") {
-                        ForEach(results.playlists) { p in
-                            NavigationLink(value: Route.playlist(p)) { Text(p.title) }.listRowBackground(Theme.bg)
-                        }
-                    }
-                }
                 if !results.tracks.isEmpty {
                     Section("Songs") {
                         ForEach(Array(results.tracks.enumerated()), id: \.element.id) { i, t in
@@ -601,6 +605,7 @@ struct LikedSongsView: View {
                     PillButton(title: "DJ Set", icon: "dial.medium.fill") { player.playDJSet(list, from: "Liked Songs · DJ set") }
                 }
                 .disabled(list.isEmpty)
+                DownloadToggle(listId: "liked:\(library.profileId ?? "default")", title: "Liked Songs", thumb: nil, tracks: all)
             }
             .padding(.vertical, 8)
             .listRowBackground(Color.clear)
@@ -655,6 +660,7 @@ struct UserPlaylistView: View {
                         PillButton(title: "DJ Set", icon: "dial.medium.fill") { player.playDJSet(tracks, from: "\(p.name) · DJ set") }
                     }
                     .disabled(tracks.isEmpty)
+                    DownloadToggle(listId: "user:\(p.id)", title: p.name, thumb: tracks.first?.thumb, tracks: tracks)
                     Button { adding = true } label: {
                         Label("Add songs", systemImage: "plus").font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 16).padding(.vertical, 8).overlay(Capsule().stroke(.white.opacity(0.4)))

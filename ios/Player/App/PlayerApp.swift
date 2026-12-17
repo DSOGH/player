@@ -9,6 +9,7 @@ struct PlayerApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .id(app.themeStamp)
                 .environmentObject(app)
                 .environmentObject(app.player)
                 .environmentObject(app.player.clock)
@@ -17,7 +18,7 @@ struct PlayerApp: App {
                 .environmentObject(app.profiles.friends)
                 .environmentObject(Settings.shared)
                 .preferredColorScheme(.dark)
-                .tint(Theme.accent)
+                .tint(Settings.shared.accent.color)
                 .onOpenURL { url in
                     // dsoghplayer://friend/<code>, or a website friend link
                     let s = url.absoluteString
@@ -61,13 +62,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 }
 
 enum Theme {
-    static let accent = Color(red: 250 / 255, green: 45 / 255, blue: 72 / 255)
+    /// the highlight color you picked (Settings › Appearance)
+    static var accent: Color { AccentChoice.current.color }
     static let accent2 = Color(red: 140 / 255, green: 70 / 255, blue: 255 / 255)
     static let bg = Color(red: 14 / 255, green: 14 / 255, blue: 18 / 255)
     static let card = Color(red: 28 / 255, green: 28 / 255, blue: 35 / 255)
     static let card2 = Color(red: 38 / 255, green: 38 / 255, blue: 46 / 255)
     static let text2 = Color.white.opacity(0.62)
     static let text3 = Color.white.opacity(0.38)
+    static let green = Color(red: 31 / 255, green: 191 / 255, blue: 95 / 255)
 }
 
 extension FileManager {

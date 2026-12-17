@@ -61,6 +61,7 @@ struct TrackRow: View {
     var number: Int?
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var library: LibraryStore
+    @ObservedObject private var downloads = DownloadStore.shared
 
     var body: some View {
         HStack(spacing: 12) {
@@ -78,12 +79,15 @@ struct TrackRow: View {
                     .font(.subheadline).foregroundStyle(Theme.text2).lineLimit(1)
             }
             Spacer(minLength: 4)
+            DownloadMark(track: track)
             if library.isLiked(track) {
                 Image(systemName: "heart.fill").font(.caption).foregroundStyle(Theme.accent)
             }
             Text(formatTime(track.duration)).font(.caption.monospacedDigit()).foregroundStyle(Theme.text3)
         }
         .contentShape(Rectangle())
+        // offline, songs that aren't downloaded can't play
+        .opacity(downloads.offline && !downloads.has(track) ? 0.35 : 1)
         .contextMenu { TrackMenu(track: track) }
     }
 }
@@ -153,6 +157,14 @@ struct TrackMenu: View {
         Button { AppModel.shared.open(.album(library.album(of: track))) } label: { Label("Go to album", systemImage: "opticaldisc") }
         Button { AppModel.shared.open(.artist(library.artist(of: track))) } label: { Label("Go to artist", systemImage: "music.mic") }
         Button { AppModel.shared.songInfo = track } label: { Label("Song details", systemImage: "info.circle") }
+        if DownloadStore.shared.has(track) || DownloadStore.shared.isWaiting(track) {
+            Button(role: .destructive) { DownloadStore.shared.remove(track) } label: { Label("Remove download", systemImage: "arrow.down.circle.dotted") }
+        } else {
+            Button {
+                DownloadStore.shared.download([track])
+                AppModel.shared.showToast("Downloading")
+            } label: { Label("Download", systemImage: "arrow.down.circle") }
+        }
         Button {
             let was = library.isHidden(track)
             library.toggleHidden(track)
@@ -231,7 +243,18 @@ struct PillButton: View {
                 .background(filled ? Theme.accent : Theme.card2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .foregroundStyle(filled ? .white : Theme.accent)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableStyle())
+    }
+}
+
+/// Buttons that sink a little under your finger and spring back
+struct PressableStyle: ButtonStyle {
+    var scale: CGFloat = 0.95
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.spring(response: 0.28, dampingFraction: 0.6), value: configuration.isPressed)
     }
 }
 

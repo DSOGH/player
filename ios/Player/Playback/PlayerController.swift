@@ -36,17 +36,32 @@ final class PlayerController: ObservableObject {
     @Published var repeatMode: RepeatMode = .off { didSet { queueChanged() } }
     @Published var showNowPlaying = false
     @Published var errorText: String?
+    /// "Mix now" was pressed before the next song was ready: it mixes as soon as it is
+    @Published private(set) var mixNowWaiting = false
+    private var mixNowAskedAt: Double = 0
+    private var preparing = false
+    private var preparingId: String?
 
     var plan: MixPlan? { plans.indices.contains(planIndex) ? plans[planIndex] : nil }
     var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
     var upNext: [Track] { index + 1 < queue.count ? Array(queue[(index + 1)...]) : [] }
     /// how many of `upNext` are songs you queued
     var queuedCount: Int { max(0, min(queuedEnd, queue.count) - (index + 1)) }
-    var nextIndex: Int? {
+    var nextIndex: Int? { upcoming(repeatOne: true) }
+    /// the song after this one (offline: the next one that's downloaded)
+    private func upcoming(repeatOne: Bool) -> Int? {
         guard !queue.isEmpty else { return nil }
-        if repeatMode == .one { return index }
-        if index + 1 < queue.count { return index + 1 }
-        if repeatMode == .all { return 0 }
+        if repeatOne, repeatMode == .one { return index }
+        let n = queue.count, offline = downloads.offline
+        var i = index + 1
+        for _ in 0..<n {
+            if i >= n {
+                guard repeatMode != .off else { return nil }
+                i = 0
+            }
+            if !offline || downloads.has(queue[i]) { return i }
+            i += 1
+        }
         return nil
     }
     var nextTrack: Track? { nextIndex.map { queue[$0] } }
@@ -89,6 +104,7 @@ final class PlayerController: ObservableObject {
     private let queueURL = FileManager.appSupport.appendingPathComponent("queue.json")
 
     private var library: LibraryStore { AppModel.shared.library }
+    private var downloads: DownloadStore { DownloadStore.shared }
     private var ep: PlexEndpoint? { AppModel.shared.endpoint }
 
     init() {
@@ -115,6 +131,15 @@ final class PlayerController: ObservableObject {
         guard !tracks.isEmpty else { return }
         var list = tracks
         var s = clamp(start, 0, tracks.count - 1)
+        if downloads.offline {
+            // offline: only what's downloaded can play
+            guard let picked = tracks[s...].first(where: { downloads.has($0) }) ?? tracks.first(where: { downloads.has($0) }) else {
+                AppModel.shared.showToast("You’re offline and these aren’t downloaded")
+                return
+            }
+            list = tracks.filter { downloads.has($0) }
+            s = list.firstIndex { $0.id == picked.id } ?? 0
+        }
         if shuffle {
             list.shuffle()
             s = 0
@@ -210,6 +235,13 @@ final class PlayerController: ObservableObject {
         queueChanged()
     }
 
+    /// offline / online, or a download finished: what plays next may change
+    func availabilityChanged() {
+        guard activeMix == nil, current != nil, !isLoading else { return }
+        let n = nextTrack?.id
+        if n != preparedFor, !(preparing && preparingId == n) { prepareNext() }
+    }
+
     private func queueChanged() {
         saveQueue()
         guard activeMix == nil, current != nil else { return }
@@ -235,6 +267,7 @@ final class PlayerController: ObservableObject {
 
     private func startCurrent(at pos: Double, autoplay: Bool) {
         cancelMix()
+        mixNowWaiting = false
         loadToken += 1
         let token = loadToken
         prepToken += 1
@@ -290,9 +323,11 @@ final class PlayerController: ObservableObject {
             } catch {
                 guard token == loadToken else { return }
                 isLoading = false
-                errorText = "Couldn’t play “\(t.title)”. \(error.localizedDescription)"
-                if autoplay, let ni = nextIndex, ni != index {
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                let offline = downloads.offline
+                if !offline { errorText = "Couldn’t play “\(t.title)”. \(error.localizedDescription)" }
+                if autoplay, let ni = upcoming(repeatOne: false), ni != index {
+                    // offline, a song that isn't downloaded is just passed over
+                    if !offline { try? await Task.sleep(nanoseconds: 1_500_000_000) }
                     guard token == loadToken else { return }
                     index = ni
                     startCurrent(at: 0, autoplay: true)
@@ -310,9 +345,13 @@ final class PlayerController: ObservableObject {
         analysisNext = nil
         preparedFor = nil
         if nextIndex == nil, settings.autoplay, let cur = current { appendRadio(seed: cur) }
+        preparing = false
         guard let next = nextTrack, let cur = current, let ep, activeMix == nil else { return }
         other.unload()
+        preparing = true
+        preparingId = next.id
         Task {
+            defer { if token == prepToken { preparing = false } }
             do {
                 let url = try await TrackCache.shared.fetch(next, ep: ep)
                 guard token == prepToken else { return }
@@ -331,15 +370,25 @@ final class PlayerController: ObservableObject {
                 analysisNext = an
                 preparedFor = next.id
                 makePlans()
+                if mixNowWaiting {
+                    mixNowWaiting = false
+                    mixNow()
+                }
             } catch {
                 // it'll be loaded when it's its turn
+                if token == prepToken, mixNowWaiting {
+                    mixNowWaiting = false
+                    next()
+                }
             }
         }
     }
 
     private func appendRadio(seed: Track) {
         let exclude = Set(queue.map(\.id) + library.history.prefix(60))
-        let more = library.radio(seed: seed, exclude: exclude, count: 25)
+        let more = downloads.offline
+            ? Array(library.radio(seed: seed, exclude: exclude, count: 400).filter { downloads.has($0) }.prefix(25))
+            : library.radio(seed: seed, exclude: exclude, count: 25)
         guard !more.isEmpty else { return }
         queue.append(contentsOf: more)
         saveQueue()
@@ -374,6 +423,11 @@ final class PlayerController: ObservableObject {
         if !isLoading, abs(pos - position) > 0.04 { position = pos }
         if isPlaying { playedSeconds += 0.1 }
 
+        if mixNowWaiting, CACurrentMediaTime() - mixNowAskedAt > 25 {
+            // the next song never got ready: just go
+            mixNowWaiting = false
+            next()
+        }
         if let m = activeMix {
             let t = m.elapsed
             if !m.handedOver, t >= m.plan.handoverAt { handover(m) }
@@ -453,7 +507,15 @@ final class PlayerController: ObservableObject {
         m.handedOver = true
         previousTrack = current
         if let i = engine.decks.firstIndex(where: { $0 === m.b }) { active = i }
-        if let ni = nextIndex { index = ni }
+        // the song on the incoming deck (songs may have been queued in front of it since the mix was planned)
+        let id = m.b.track?.id
+        if let ni = nextIndex, queue[ni].id == id {
+            index = ni
+        } else if let id, let i = (queue.indices.filter { $0 > index } + queue.indices.filter { $0 <= index }).first(where: { queue[$0].id == id }) {
+            index = i
+        } else if let ni = nextIndex {
+            index = ni
+        }
         duration = deck.duration
         // the new song's own position (not where the old one was), or the lock screen shows it near its end
         position = m.b.isPlaying ? m.b.position : m.plan.bStart
@@ -515,6 +577,25 @@ final class PlayerController: ObservableObject {
         for d in engine.decks { d.apply(.neutral) }
     }
 
+    /// A "Mix now" that's still waiting for its bar line is called off (nothing has been heard yet),
+    /// and the next song stays loaded for the normal mix. Returns false when there was none.
+    @discardableResult private func dropPendingMix() -> Bool {
+        guard let m = activeMix, m.elapsed < -0.05 else { return false }
+        automator.stop()
+        m.b.stop()
+        m.a.apply(.neutral)
+        m.b.apply(.neutral)
+        activeMix = nil
+        mixing = nil
+        return true
+    }
+
+    /// DJ Booth: call off a "Mix now" that hasn't started yet
+    func cancelMixNow() {
+        mixNowWaiting = false
+        if dropPendingMix() { makePlans() }
+    }
+
     /// a deck ran out of music without a planned mix
     private func deckEnded(_ d: Deck) {
         guard d === deck, activeMix == nil, !isLoading else { return }
@@ -567,7 +648,8 @@ final class PlayerController: ObservableObject {
 
     func pause() {
         guard isPlaying else { return }
-        forceFinishMix()
+        mixNowWaiting = false
+        if !dropPendingMix() { forceFinishMix() }
         isPlaying = false
         voice.stop()
         let d = deck
@@ -605,12 +687,14 @@ final class PlayerController: ObservableObject {
     }
 
     func next() {
+        mixNowWaiting = false
+        // a Mix now still waiting for its bar line: skip the wait and go now (quick move below)
+        dropPendingMix()
         if activeMix != nil {
             forceFinishMix()
             return
         }
-        let candidate: Int? = index + 1 < queue.count ? index + 1 : (repeatMode != .off && !queue.isEmpty ? 0 : nil)
-        guard let ni = candidate else {
+        guard let ni = upcoming(repeatOne: false) else {
             if settings.autoplay, let cur = current {
                 appendRadio(seed: cur)
                 if index + 1 < queue.count {
@@ -631,18 +715,31 @@ final class PlayerController: ObservableObject {
         startCurrent(at: 0, autoplay: true)
     }
 
-    /// "Mix now": let this song play a few more seconds, then mix on a bar line
+    /// "Mix now": let this song play a few more seconds, then mix on a bar line.
+    /// Pressed again while it waits, it goes right away. If the next song is still loading it mixes
+    /// as soon as that's ready (instead of cutting).
     func mixNow() {
-        guard activeMix == nil, isPlaying else { return }
-        if let ni = nextIndex, ni != index, preparedFor == queue[ni].id, other.isLoaded,
-           settings.transition != .gapless, let cur = current {
-            let p = MixPlanner.soon(a: cur, aAn: deck.analysis, pos: deck.position, durA: deck.duration,
-                                    b: queue[ni], bAn: other.analysis, skipSilence: settings.skipSilence,
-                                    beatMatch: settings.beatMatch, maxStretch: settings.maxTempoChange / 100)
-            beginMix(p)
-            if activeMix != nil { return }
+        guard isPlaying, current != nil else { return }
+        if activeMix != nil {
+            if mixStartsIn != nil { next() }
+            return
         }
-        next()
+        guard settings.transition != .gapless, let ni = nextIndex, ni != index, let cur = current else {
+            next()
+            return
+        }
+        guard preparedFor == queue[ni].id, other.isLoaded else {
+            mixNowWaiting = true
+            mixNowAskedAt = CACurrentMediaTime()
+            if !preparing { prepareNext() }
+            return
+        }
+        let p = MixPlanner.soon(a: cur, aAn: deck.analysis, pos: deck.position, durA: deck.duration,
+                                b: queue[ni], bAn: other.analysis, skipSilence: settings.skipSilence,
+                                beatMatch: settings.beatMatch, maxStretch: settings.maxTempoChange / 100,
+                                lead: settings.mixNowLead)
+        beginMix(p)
+        if activeMix == nil { next() }
     }
 
     func previous() {
@@ -655,7 +752,8 @@ final class PlayerController: ObservableObject {
     }
 
     func seek(to s: Double) {
-        if activeMix != nil { forceFinishMix() }
+        mixNowWaiting = false
+        if activeMix != nil, !dropPendingMix() { forceFinishMix() }
         position = s
         guard deck.isLoaded else { return }
         deck.schedule(from: s)
@@ -797,7 +895,7 @@ final class PlayerController: ObservableObject {
         if t == .began {
             if isPlaying {
                 interrupted = true
-                forceFinishMix()
+                if !dropPendingMix() { forceFinishMix() }
                 deck.pause()
                 isPlaying = false
                 updateNowPlaying()
@@ -814,7 +912,7 @@ final class PlayerController: ObservableObject {
     private func engineReset() {
         let wasPlaying = isPlaying
         let pos = deck.position
-        forceFinishMix()
+        if !dropPendingMix() { forceFinishMix() }
         guard deck.isLoaded else { return }
         deck.schedule(from: pos)
         if wasPlaying {

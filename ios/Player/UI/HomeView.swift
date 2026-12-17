@@ -16,6 +16,7 @@ enum Route: Hashable {
     case friends
     case chat(String)
     case replay
+    case downloads
 }
 
 extension View {
@@ -38,6 +39,7 @@ extension View {
             case .friends: FriendsView()
             case .chat(let id): ChatView(friendId: id)
             case .replay: ReplayView()
+            case .downloads: DownloadsView()
             }
             }
             .miniBar()
@@ -75,6 +77,8 @@ struct HomeView: View {
                     }
                     .padding(.horizontal)
                 }
+                OfflineBanner()
+                    .padding(.horizontal)
                 QuickGrid()
                     .padding(.horizontal)
                 DJCard()
@@ -127,20 +131,20 @@ struct HomeView: View {
                         }
                     }
                 }
-                if !library.playlists.isEmpty {
+                if !library.userPlaylists.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
-                        SectionHeader(title: "Playlists")
+                        SectionHeader(title: "Your playlists")
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(spacing: 14) {
-                                ForEach(library.playlists) { p in
-                                    NavigationLink(value: Route.playlist(p)) {
+                                ForEach(library.userPlaylists) { p in
+                                    NavigationLink(value: Route.userPlaylist(p.id)) {
                                         VStack(alignment: .leading, spacing: 5) {
-                                            ArtworkView(thumb: p.thumb, size: 300).frame(width: 140)
-                                            Text(p.title).font(.subheadline.weight(.medium)).lineLimit(1).frame(width: 140, alignment: .leading)
-                                            Text("\(p.count) songs").font(.caption).foregroundStyle(Theme.text2)
+                                            PlaylistMosaic(tracks: library.tracks(in: p), size: 140)
+                                            Text(p.name).font(.subheadline.weight(.medium)).lineLimit(1).frame(width: 140, alignment: .leading)
+                                            Text("\(p.trackIds.count) songs").font(.caption).foregroundStyle(Theme.text2)
                                         }
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(PressableStyle())
                                 }
                             }
                             .padding(.horizontal)
@@ -290,8 +294,8 @@ struct QuickGrid: View {
         for p in library.userPlaylists.prefix(5) {
             out.append(Item(id: p.id, title: p.name, route: .userPlaylist(p.id), art: AnyView(PlaylistMosaic(tracks: library.tracks(in: p), size: 54))))
         }
-        for p in library.playlists.prefix(max(0, 6 - out.count)) {
-            out.append(Item(id: p.id, title: p.title, route: .playlist(p), art: AnyView(ArtworkView(thumb: p.thumb, size: 160, corner: 0).frame(width: 54, height: 54))))
+        if out.count < 6, !DownloadStore.shared.done.isEmpty {
+            out.append(Item(id: "downloads", title: "Downloads", route: .downloads, art: AnyView(DownloadsArt(size: 54))))
         }
         if out.count % 2 == 1 { out.append(Item(id: "history", title: "Recently played", route: .history, art: AnyView(
             Rectangle().fill(Theme.card2).overlay(Image(systemName: "clock.arrow.circlepath").foregroundStyle(Theme.accent)).frame(width: 54, height: 54)))) }

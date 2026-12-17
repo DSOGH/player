@@ -37,13 +37,34 @@ actor TrackCache {
         dir.appendingPathComponent("\(Self.safe(t.id)).tc.mp3")
     }
 
+    /// Songs saved for offline: a folder iOS never clears to make room (and that isn't backed up to iCloud)
+    static let downloadsDir: URL = {
+        var d = FileManager.appSupport.appendingPathComponent("downloads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        var v = URLResourceValues()
+        v.isExcludedFromBackup = true
+        try? d.setResourceValues(v)
+        return d
+    }()
+
+    private func savedURLs(_ t: Track) -> [URL] {
+        [originalURL(t), transcodedURL(t)].map { Self.downloadsDir.appendingPathComponent($0.lastPathComponent) }
+    }
+
+    /// the saved-for-offline file, if there is one
+    func downloaded(_ t: Track) -> URL? {
+        savedURLs(t).first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
     /// the local file, if it's already downloaded
     func cached(_ t: Track) -> URL? {
+        if let u = downloaded(t) { return u }
         for u in [originalURL(t), transcodedURL(t)] where FileManager.default.fileExists(atPath: u.path) { return u }
         return nil
     }
 
     func fetch(_ t: Track, ep: PlexEndpoint) async throws -> URL {
+        if let u = downloaded(t) { return u }
         if let u = cached(t) {
             try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: u.path)
             return u
@@ -74,6 +95,50 @@ actor TrackCache {
         }
     }
 
+    /// Save a song for offline: the original file (or a 320 kbps MP3 when `original` is off or the phone
+    /// can't play the format). A copy already in the cache is reused instead of downloading it again.
+    func download(_ t: Track, ep: PlexEndpoint, original: Bool, progress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
+        if let u = downloaded(t) { return u }
+        let saved = savedURLs(t)
+        let fm = FileManager.default
+        func keep(_ from: URL, _ to: URL) -> URL? {
+            // a hard link costs no space and leaves the cached copy (which may be playing) where it is
+            if (try? fm.linkItem(at: from, to: to)) != nil || (try? fm.copyItem(at: from, to: to)) != nil { return to }
+            return nil
+        }
+        let wantOriginal = original && !Self.needsTranscode(t)
+        if fm.fileExists(atPath: originalURL(t).path), let u = keep(originalURL(t), saved[0]) { return u }
+        if !wantOriginal, fm.fileExists(atPath: transcodedURL(t).path), let u = keep(transcodedURL(t), saved[1]) { return u }
+        if wantOriginal {
+            if (try? await Self.download(PlexAPI.partURL(ep, partKey: t.partKey), to: saved[0], token: ep.token, progress: progress)) != nil {
+                if (try? AVAudioFile(forReading: saved[0])) != nil { return saved[0] }
+                try? fm.removeItem(at: saved[0])
+            }
+        }
+        try await Self.download(PlexAPI.transcodeURL(ep, key: t.id, bitrate: 320), to: saved[1], token: ep.token, progress: progress)
+        do {
+            _ = try AVAudioFile(forReading: saved[1])
+        } catch {
+            try? fm.removeItem(at: saved[1])
+            throw error
+        }
+        return saved[1]
+    }
+
+    func removeDownload(_ t: Track) {
+        for u in savedURLs(t) { try? FileManager.default.removeItem(at: u) }
+    }
+
+    func removeAllDownloads() {
+        let files = (try? FileManager.default.contentsOfDirectory(at: Self.downloadsDir, includingPropertiesForKeys: nil)) ?? []
+        for f in files { try? FileManager.default.removeItem(at: f) }
+    }
+
+    func downloadsSize() -> Int64 {
+        let files = (try? FileManager.default.contentsOfDirectory(at: Self.downloadsDir, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        return files.reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+    }
+
     /// A small (96 kbps MP3) copy just for measuring tempo / key, used to plan DJ sets ahead.
     func fetchLite(_ t: Track, ep: PlexEndpoint) async throws -> URL {
         let u = FileManager.default.temporaryDirectory.appendingPathComponent("lite-\(Self.safe(t.id)).mp3")
@@ -81,11 +146,11 @@ actor TrackCache {
         return u
     }
 
-    static func download(_ url: URL, to dest: URL, token: String) async throws {
+    static func download(_ url: URL, to dest: URL, token: String, progress: (@Sendable (Double) -> Void)? = nil) async throws {
         var req = URLRequest(url: url, timeoutInterval: 60)
         for (k, v) in PlexAPI.headers(token) { req.setValue(v, forHTTPHeaderField: k) }
         req.setValue("*/*", forHTTPHeaderField: "Accept")
-        let (tmp, resp) = try await URLSession.shared.download(for: req)
+        let (tmp, resp) = try await URLSession.shared.download(for: req, delegate: progress.map { ProgressWatcher($0) })
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else {
             try? FileManager.default.removeItem(at: tmp)
@@ -121,6 +186,26 @@ actor TrackCache {
         for (u, size, _) in list.dropLast(4) where total > limit {
             try? FileManager.default.removeItem(at: u)
             total -= size
+        }
+    }
+}
+
+/// Reports how far a download has got (only when it has moved on a little, so the screen isn't flooded)
+final class ProgressWatcher: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let report: @Sendable (Double) -> Void
+    private var watch: NSKeyValueObservation?
+    private var last = -1.0
+
+    init(_ report: @escaping @Sendable (Double) -> Void) { self.report = report }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        watch = task.progress.observe(\.fractionCompleted) { [weak self] p, _ in
+            guard let self else { return }
+            let f = p.fractionCompleted
+            if f - self.last >= 0.02 || f >= 1 {
+                self.last = f
+                self.report(f)
+            }
         }
     }
 }

@@ -58,6 +58,70 @@ enum VoiceMode: String, CaseIterable, Identifiable {
 
 enum RepeatMode: String { case off, all, one }
 
+/// how the full-screen player looks
+enum PlayerStyle: String, CaseIterable, Identifiable {
+    case modern, classic
+    var id: String { rawValue }
+    var title: String { self == .modern ? "New" : "Classic (website)" }
+}
+
+/// the app's highlight color
+enum AccentChoice: String, CaseIterable, Identifiable {
+    case red, pink, purple, blue, teal, green, orange, gold
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+    var color: Color {
+        switch self {
+        case .red: return Color(red: 250 / 255, green: 45 / 255, blue: 72 / 255)
+        case .pink: return Color(red: 255 / 255, green: 64 / 255, blue: 150 / 255)
+        case .purple: return Color(red: 150 / 255, green: 90 / 255, blue: 255 / 255)
+        case .blue: return Color(red: 40 / 255, green: 140 / 255, blue: 255 / 255)
+        case .teal: return Color(red: 20 / 255, green: 200 / 255, blue: 190 / 255)
+        case .green: return Color(red: 31 / 255, green: 191 / 255, blue: 95 / 255)
+        case .orange: return Color(red: 255 / 255, green: 140 / 255, blue: 30 / 255)
+        case .gold: return Color(red: 235 / 255, green: 190 / 255, blue: 60 / 255)
+        }
+    }
+    static var current: AccentChoice { AccentChoice(rawValue: UserDefaults.standard.string(forKey: "accent") ?? "") ?? .red }
+}
+
+/// ElevenLabs: which of their speech models reads the DJ's lines
+enum ElevenModel: String, CaseIterable, Identifiable {
+    case multilingual = "eleven_multilingual_v2", flash = "eleven_flash_v2_5", turbo = "eleven_turbo_v2_5", v3 = "eleven_v3"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .multilingual: return "Multilingual v2 · most natural"
+        case .flash: return "Flash v2.5 · half the credits"
+        case .turbo: return "Turbo v2.5 · fast, half the credits"
+        case .v3: return "v3 · most expressive"
+        }
+    }
+}
+
+/// ElevenLabs: how the DJ delivers a line
+enum VoiceDelivery: String, CaseIterable, Identifiable {
+    case chill, radio, hype, late
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .chill: return "Laid back"
+        case .radio: return "Radio host"
+        case .hype: return "Hype"
+        case .late: return "Late night"
+        }
+    }
+    /// stability, style, speed
+    var knobs: (Double, Double, Double) {
+        switch self {
+        case .chill: return (0.55, 0.2, 0.97)
+        case .radio: return (0.38, 0.45, 1.03)
+        case .hype: return (0.25, 0.75, 1.1)
+        case .late: return (0.6, 0.3, 0.9)
+        }
+    }
+}
+
 struct EQPreset: Identifiable, Hashable {
     let name: String
     let gains: [Float]
@@ -113,6 +177,32 @@ final class Settings: ObservableObject {
     @Published var systemVoiceId: String? { didSet { d.set(systemVoiceId, forKey: "systemVoiceId") } }
     @Published var cloudVoice: String { didSet { d.set(cloudVoice, forKey: "cloudVoice") } }
     @Published var elevenVoiceId: String { didSet { d.set(elevenVoiceId, forKey: "elevenVoiceId") } }
+    @Published var elevenModel: ElevenModel { didSet { d.set(elevenModel.rawValue, forKey: "elevenModel") } }
+    @Published var voiceDelivery: VoiceDelivery { didSet { d.set(voiceDelivery.rawValue, forKey: "voiceDelivery") } }
+
+    // looks
+    @Published var playerStyle: PlayerStyle { didSet { d.set(playerStyle.rawValue, forKey: "playerStyle") } }
+    @Published var accent: AccentChoice { didSet { d.set(accent.rawValue, forKey: "accent") } }
+    @Published var animatedBackground: Bool { didSet { d.set(animatedBackground, forKey: "animatedBackground") } }
+    @Published var shrinkArtOnPause: Bool { didSet { d.set(shrinkArtOnPause, forKey: "shrinkArtOnPause") } }
+    @Published var showNextMix: Bool { didSet { d.set(showNextMix, forKey: "showNextMix") } }
+    @Published var showFormatBadge: Bool { didSet { d.set(showFormatBadge, forKey: "showFormatBadge") } }
+    @Published var showBpm: Bool { didSet { d.set(showBpm, forKey: "showBpm") } }
+    @Published var haptics: Bool { didSet { d.set(haptics, forKey: "haptics") } }
+    @Published var miniPrev: Bool { didSet { d.set(miniPrev, forKey: "miniPrev") } }
+
+    // the DJ
+    /// seconds of the current song "Mix now" keeps before it starts mixing
+    @Published var mixNowLead: Double { didSet { d.set(mixNowLead, forKey: "mixNowLead") } }
+    /// radio and autoplay stay close to the genre of what's playing
+    @Published var genreLock: Bool { didSet { d.set(genreLock, forKey: "genreLock") } }
+    /// songs you skip early stay away for the rest of the session
+    @Published var learnSkips: Bool { didSet { d.set(learnSkips, forKey: "learnSkips") } }
+
+    // notifications
+    @Published var notifyMessages: Bool { didSet { d.set(notifyMessages, forKey: "notifyMessages") } }
+    @Published var notifyFriends: Bool { didSet { d.set(notifyFriends, forKey: "notifyFriends") } }
+    @Published var notifyPreview: Bool { didSet { d.set(notifyPreview, forKey: "notifyPreview") } }
 
     /// called when anything that affects the next mix changes (the player re-plans)
     var onMixSettings: (() -> Void)?
@@ -130,6 +220,11 @@ final class Settings: ObservableObject {
             "splitGap": 0.0, "carModeAuto": true, "shareNowPlaying": false, "friendRelay": "https://ntfy.sh",
             "cloudSync": true, "voiceEngine": "system", "aiWriter": true, "writerModel": "openai/gpt-4o-mini",
             "cloudVoice": "ash", "elevenVoiceId": "21m00Tcm4TlvDq8ikWAM",
+            "elevenModel": "eleven_multilingual_v2", "voiceDelivery": "radio",
+            "playerStyle": "modern", "accent": "red", "animatedBackground": true, "shrinkArtOnPause": true,
+            "showNextMix": true, "showFormatBadge": true, "showBpm": false, "haptics": true, "miniPrev": false,
+            "mixNowLead": 6.0, "genreLock": true, "learnSkips": true,
+            "notifyMessages": true, "notifyFriends": false, "notifyPreview": true,
         ])
         transition = TransitionMode(rawValue: d.string(forKey: "transition") ?? "") ?? .dj
         djStyle = DJStyle(rawValue: d.string(forKey: "djStyle") ?? "") ?? .auto
@@ -162,6 +257,23 @@ final class Settings: ObservableObject {
         systemVoiceId = d.string(forKey: "systemVoiceId")
         cloudVoice = d.string(forKey: "cloudVoice") ?? "ash"
         elevenVoiceId = d.string(forKey: "elevenVoiceId") ?? "21m00Tcm4TlvDq8ikWAM"
+        elevenModel = ElevenModel(rawValue: d.string(forKey: "elevenModel") ?? "") ?? .multilingual
+        voiceDelivery = VoiceDelivery(rawValue: d.string(forKey: "voiceDelivery") ?? "") ?? .radio
+        playerStyle = PlayerStyle(rawValue: d.string(forKey: "playerStyle") ?? "") ?? .modern
+        accent = AccentChoice(rawValue: d.string(forKey: "accent") ?? "") ?? .red
+        animatedBackground = d.bool(forKey: "animatedBackground")
+        shrinkArtOnPause = d.bool(forKey: "shrinkArtOnPause")
+        showNextMix = d.bool(forKey: "showNextMix")
+        showFormatBadge = d.bool(forKey: "showFormatBadge")
+        showBpm = d.bool(forKey: "showBpm")
+        haptics = d.bool(forKey: "haptics")
+        miniPrev = d.bool(forKey: "miniPrev")
+        mixNowLead = d.double(forKey: "mixNowLead")
+        genreLock = d.bool(forKey: "genreLock")
+        learnSkips = d.bool(forKey: "learnSkips")
+        notifyMessages = d.bool(forKey: "notifyMessages")
+        notifyFriends = d.bool(forKey: "notifyFriends")
+        notifyPreview = d.bool(forKey: "notifyPreview")
     }
 
     var relayBase: String {
