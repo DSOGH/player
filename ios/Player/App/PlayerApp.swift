@@ -71,6 +71,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         Notifier.shared.start()
         AccentLive.shared.apply(Settings.shared.accent)
         WidgetBridge.shared.start()
+        // tell iOS about the Siri phrases and playlists every launch (some installs only pick them up then)
+        PlayerShortcuts.updateAppShortcutParameters()
         // iOS often closes the app without telling it: clear what the last run played
         if Settings.shared.cleanOnClose { TrackCache.wipeStreamed(before: Date()) }
         return true

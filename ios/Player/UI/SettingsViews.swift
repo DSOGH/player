@@ -682,6 +682,7 @@ struct AboutPage: View {
 
 /// What to say to Siri, and how to make your own words work
 struct SiriSettingsPage: View {
+    @State private var refreshed = false
     private let phrases: [(String, String)] = [
         ("dial.medium.fill", "“Start the DJ in Player”"),
         ("text.append", "“Queue a song in Player”, then say the song"),
@@ -715,6 +716,21 @@ struct SiriSettingsPage: View {
                     .listRowBackground(Color.clear)
             } footer: {
                 Text("Want your own words, like “Hey Siri, DJ time”? In the Shortcuts app tap +, add a Player action (Start the DJ, Song Request…), and name the shortcut what you'll say. Siri runs it by its name.")
+            }
+            .listRowBackground(Theme.card)
+
+            Section {
+                Button {
+                    PlayerShortcuts.updateAppShortcutParameters()
+                    refreshed = true
+                } label: {
+                    Label(refreshed ? "Sent to Siri" : "Refresh Siri phrases", systemImage: refreshed ? "checkmark" : "arrow.clockwise")
+                }
+                LabeledContent("Installed as", value: Bundle.main.bundleIdentifier ?? "?")
+                    .textSelection(.enabled)
+                LabeledContent("Widget sharing", value: SharedBox.available ? "Working" : "Off")
+            } header: {
+                Text("Details")
             }
             .listRowBackground(Theme.card)
 
