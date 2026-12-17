@@ -72,10 +72,16 @@ jobs:
           mkdir -p "$out"
           # for signing on a Mac later (tools/sign_shortcuts.sh downloads this)
           (cd build/shortcuts-unsigned && zip -q ../../Player-Shortcuts-unsigned.zip *.shortcut)
+          # signed on a Mac by tools/sign_shortcuts.sh
+          rm -rf build/signed && mkdir -p build/signed
+          [ -f Shortcuts/signed.zip ] && unzip -oq Shortcuts/signed.zip -d build/signed
           for f in build/shortcuts-unsigned/*.shortcut; do
             n=$(basename "$f")
             name="${n%.shortcut}"
             # already signed on a Mac and put in ios/Shortcuts
+            if [ -f "build/signed/$n" ] && [ "$(head -c 4 "build/signed/$n")" = "AEA1" ]; then
+              cp "build/signed/$n" "$out/$n"; echo "using signed $n from the repo"; continue
+            fi
             if [ -f "Shortcuts/$n" ] && [ "$(head -c 4 "Shortcuts/$n")" = "AEA1" ]; then
               cp "Shortcuts/$n" "$out/$n"; echo "using signed $n from the repo"; continue
             fi
