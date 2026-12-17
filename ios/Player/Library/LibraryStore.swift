@@ -403,25 +403,65 @@ final class LibraryStore: ObservableObject {
         tracks.filter { $0.genre.localizedCaseInsensitiveContains(g) }
     }
 
-    /// Songs to keep the music going after the queue ends ("radio")
-    func radio(seed: Track, exclude: Set<String>, count: Int = 30) -> [Track] {
-        let exclude = exclude.union(user.hidden)
-        var pool: [Track] = []
-        let sameArtist = (tracksByArtist[seed.artistKey] ?? []).filter { !exclude.contains($0.id) }.shuffled().prefix(4)
-        pool += sameArtist
-        let genresOfSeed = seed.genre.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
-        if !genresOfSeed.isEmpty {
-            let similar = tracks.filter { t in
-                !exclude.contains(t.id) && t.artistKey != seed.artistKey &&
-                    genresOfSeed.contains(where: { t.genre.lowercased().contains($0) })
-            }.shuffled().prefix(count)
-            pool += similar
+    /// Songs to keep the music going after the queue ends ("radio"). With `strict` it stays in the
+    /// seed's family of genres (no rock after rap); `avoid` keeps out songs and artists you skipped.
+    func radio(seed: Track, exclude: Set<String>, count: Int = 30, strict: Bool = Settings.shared.genreLock,
+               avoid: Set<String> = [], avoidArtists: Set<String> = [], context: [Track] = []) -> [Track] {
+        let exclude = exclude.union(user.hidden).union(avoid)
+        var fam = GenreFamily.of(seed.genre)
+        // no genre on the seed: go by what's been playing, then by the artist's other songs
+        if fam.isEmpty { for t in context { fam.formUnion(GenreFamily.of(t.genre)) } }
+        if fam.isEmpty { for t in (tracksByArtist[seed.artistKey] ?? []).prefix(30) { fam.formUnion(GenreFamily.of(t.genre)) } }
+        let near = GenreFamily.neighbours(fam)
+        let liked = likes
+        var scored: [(Track, Double)] = []
+        scored.reserveCapacity(512)
+        for t in tracks where !exclude.contains(t.id) && !avoidArtists.contains(t.artistKey) {
+            var score = Double.random(in: 0...1.2)
+            if t.artistKey == seed.artistKey {
+                score += 1.2
+            } else {
+                let f = GenreFamily.of(t.genre)
+                if !fam.isEmpty {
+                    if !f.isDisjoint(with: fam) {
+                        score += 2 + GenreFamily.overlap(t.genre, seed.genre)
+                    } else if !strict, !f.isDisjoint(with: near) {
+                        score += 0.6
+                    } else {
+                        continue        // a different world of music: never next to this
+                    }
+                } else if strict, !f.isEmpty {
+                    continue
+                }
+            }
+            if seed.year > 0, t.year > 0 { score += max(0, 1 - Double(abs(seed.year - t.year)) / 12) * 0.7 }
+            if liked.contains(t.id) { score += 0.8 }
+            scored.append((t, score))
         }
-        if pool.count < count {
-            let ids = Set(pool.map(\.id))
-            pool += tracks.filter { !exclude.contains($0.id) && !ids.contains($0.id) }.shuffled().prefix(count - pool.count)
+        scored.sort { $0.1 > $1.1 }
+        // the best few times over, shuffled, with at most a few songs per artist
+        var out: [Track] = []
+        var perArtist: [String: Int] = [:]
+        for (t, _) in scored.prefix(count * 4).shuffled() {
+            let n = perArtist[t.artistKey, default: 0]
+            if n >= (t.artistKey == seed.artistKey ? 4 : 2) { continue }
+            perArtist[t.artistKey] = n + 1
+            out.append(t)
+            if out.count >= count { break }
         }
-        return Array(pool.shuffled().prefix(count))
+        return out
+    }
+
+    /// genres in the library with how many songs each, biggest first (for the DJ's genre picker)
+    var genreCounts: [(String, Int)] {
+        var c: [String: Int] = [:]
+        for t in tracks {
+            for g in t.genre.split(separator: ";") {
+                let k = g.trimmingCharacters(in: .whitespaces)
+                if !k.isEmpty { c[k, default: 0] += 1 }
+            }
+        }
+        return c.sorted { $0.value > $1.value }
     }
 
     struct SearchResults {
@@ -442,5 +482,66 @@ final class LibraryStore: ObservableObject {
         r.tracks = Array(tracks.filter { m($0.title) || m($0.artist) || m($0.album) }.prefix(80))
         r.playlists = Array(playlists.filter { m($0.title) }.prefix(10))
         return r
+    }
+}
+
+
+/// Broad families of genres, so the DJ knows rap and post-grunge don't belong next to each other
+enum GenreFamily {
+    private static let map: [(String, [String])] = [
+        ("hiphop", ["hip hop", "hip-hop", "hiphop", "rap", "trap", "drill", "grime", "crunk", "boom bap", "gangsta", "phonk", "horrorcore", "dirty south"]),
+        ("rnb", ["r&b", "rnb", "r & b", "soul", "neo soul", "funk", "motown", "quiet storm", "new jack"]),
+        ("pop", ["pop", "teen", "boy band", "girl group", "k-pop", "j-pop", "synthpop", "electropop", "dance pop"]),
+        ("electronic", ["electronic", "edm", "house", "techno", "trance", "dubstep", "drum and bass", "drum & bass", "dnb", "electro",
+                        "garage", "breakbeat", "ambient", "idm", "downtempo", "future bass", "hardstyle", "dance"]),
+        ("rock", ["rock", "grunge", "punk", "alternative", "indie", "emo", "shoegaze", "britpop", "new wave", "post-hardcore", "garage rock"]),
+        ("metal", ["metal", "metalcore", "hardcore", "deathcore", "djent", "nu metal", "thrash"]),
+        ("country", ["country", "americana", "bluegrass", "honky", "outlaw", "red dirt"]),
+        ("folk", ["folk", "singer-songwriter", "singer/songwriter", "acoustic"]),
+        ("latin", ["latin", "reggaeton", "salsa", "bachata", "cumbia", "corridos", "regional mexican", "urbano", "dembow", "merengue", "banda"]),
+        ("reggae", ["reggae", "dancehall", "ska", "dub", "afrobeat", "afrobeats", "afro", "amapiano"]),
+        ("jazz", ["jazz", "swing", "bebop", "bossa", "lounge"]),
+        ("blues", ["blues"]),
+        ("classical", ["classical", "orchestral", "opera", "baroque", "soundtrack", "score", "instrumental", "piano"]),
+        ("gospel", ["gospel", "christian", "worship", "ccm"]),
+    ]
+    private static var cache: [String: Set<String>] = [:]
+    private static let lock = NSLock()
+
+    static func of(_ genre: String) -> Set<String> {
+        let g = genre.lowercased()
+        guard !g.isEmpty else { return [] }
+        lock.lock()
+        if let c = cache[g] { lock.unlock(); return c }
+        lock.unlock()
+        var out: Set<String> = []
+        for (fam, words) in map where words.contains(where: { g.contains($0) }) { out.insert(fam) }
+        // "pop rap", "pop punk": the more specific family wins over plain pop
+        if out.count > 1, out.contains("pop") { out.remove("pop") }
+        if out.contains("rock"), g.contains("rap rock") || g.contains("rap metal") { out.insert("hiphop") }
+        lock.lock()
+        cache[g] = out
+        lock.unlock()
+        return out
+    }
+
+    /// families that can sit next to each other when the DJ isn't strict
+    static func neighbours(_ f: Set<String>) -> Set<String> {
+        let pairs: [String: [String]] = [
+            "hiphop": ["rnb"], "rnb": ["hiphop", "pop"], "pop": ["rnb", "electronic"], "electronic": ["pop"],
+            "rock": ["metal"], "metal": ["rock"], "country": ["folk"], "folk": ["country"], "latin": ["reggae"],
+            "reggae": ["latin"], "jazz": ["blues"], "blues": ["jazz"],
+        ]
+        var out: Set<String> = []
+        for x in f { out.formUnion(pairs[x] ?? []) }
+        return out.subtracting(f)
+    }
+
+    /// 0…1: how many exact genre words two songs share
+    static func overlap(_ a: String, _ b: String) -> Double {
+        let A = Set(a.lowercased().split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+        let B = Set(b.lowercased().split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+        guard !A.isEmpty, !B.isEmpty else { return 0 }
+        return Double(A.intersection(B).count) / Double(min(A.count, B.count))
     }
 }

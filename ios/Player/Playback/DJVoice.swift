@@ -432,7 +432,8 @@ enum VoiceMaker {
         case .elevenLabs: voice = s.elevenVoiceId
         default: voice = s.cloudVoice
         }
-        let tag = SHA256.hash(data: Data("\(engine.rawValue)|\(voice)|\(text)".utf8)).map { String(format: "%02x", $0) }.joined()
+        let extra = engine == .elevenLabs ? "|\(s.elevenModel.rawValue)|\(s.voiceDelivery.rawValue)" : ""
+        let tag = SHA256.hash(data: Data("\(engine.rawValue)|\(voice)\(extra)|\(text)".utf8)).map { String(format: "%02x", $0) }.joined()
         let ext = engine == .openRouter ? "wav" : "mp3"
         let url = dir.appendingPathComponent("\(tag).\(ext)")
         if FileManager.default.fileExists(atPath: url.path) { return url }
@@ -474,13 +475,49 @@ enum VoiceMaker {
                              "response_format": "mp3"]))
     }
 
+    /// DJ-ready ElevenLabs voices (their own premade ones, which every plan can use, the free one too)
+    static let elevenPicks: [VoiceOption] = [
+        ("nPczCjzI2devNBz1zQrb", "Brian · deep, late-night radio"), ("iP95p4xoKVk53GoZ742B", "Chris · easy-going, casual"),
+        ("cjVigY5qzO86Huf0OWal", "Eric · smooth, warm"), ("TX3LPaxmHKxFdv7VOQHJ", "Liam · young, energetic"),
+        ("bIHbv24MWmeRgasZH58o", "Will · friendly, chill"), ("CwhRBWXzGAHq8TQ4Fs17", "Roger · confident"),
+        ("onwK4e9ZLuTAKqWW03F9", "Daniel · British broadcaster"), ("JBFqnCBsd6RMkjVDRZzb", "George · warm British"),
+        ("IKne3meq5aSn9XLyUdCD", "Charlie · Aussie, laid-back"), ("cgSgspJ2msm6clMCkdW9", "Jessica · bright, playful"),
+        ("EXAVITQu4vr4xnSDxMaL", "Sarah · soft, confident"), ("FGY2WhTYpPnrIDTdsKH5", "Laura · upbeat"),
+        ("XrExE9yKIg1WjnnlVkGX", "Matilda · friendly, warm"), ("pFZP5JQG7iQjIQuC4Bku", "Lily · velvety British"),
+        ("XB0fDUnXU5powFXDhCwa", "Charlotte · smoky"), ("SAz9YHcvj6GT2YYXdXww", "River · relaxed, calm"),
+        ("21m00Tcm4TlvDq8ikWAM", "Rachel · classic"),
+    ].map { VoiceOption(id: $0.0, name: $0.1) }
+
     static func eleven(_ text: String, voice: String, key: String) async -> Data? {
-        let id = voice.isEmpty ? "21m00Tcm4TlvDq8ikWAM" : voice
-        return await ok(post("https://api.elevenlabs.io/v1/text-to-speech/\(id)?output_format=mp3_44100_128",
-                             headers: ["xi-api-key": key],
-                             body: ["text": text, "model_id": "eleven_multilingual_v2",
-                                    "voice_settings": ["stability": 0.35, "similarity_boost": 0.8, "style": 0.4,
-                                                       "use_speaker_boost": true]]))
+        let id = voice.isEmpty ? "nPczCjzI2devNBz1zQrb" : voice
+        let s = Settings.shared
+        let (stability, style, speed) = s.voiceDelivery.knobs
+        func ask(_ model: ElevenModel) async -> Data? {
+            var vs: [String: Any] = ["similarity_boost": 0.8, "use_speaker_boost": true, "speed": speed]
+            if model == .v3 {
+                // v3 only takes three stability steps: creative, natural, robust
+                vs["stability"] = stability < 0.35 ? 0.0 : stability < 0.6 ? 0.5 : 1.0
+            } else {
+                vs["stability"] = stability
+                vs["style"] = style
+            }
+            return await ok(post("https://api.elevenlabs.io/v1/text-to-speech/\(id)?output_format=mp3_44100_128",
+                                 headers: ["xi-api-key": key],
+                                 body: ["text": text, "model_id": model.rawValue, "voice_settings": vs], timeout: 30))
+        }
+        if let d = await ask(s.elevenModel) { return d }
+        // a model your plan or voice can't use: the most natural one instead
+        return s.elevenModel == .multilingual ? nil : await ask(.multilingual)
+    }
+
+    /// characters left this month on your ElevenLabs plan (needs a key allowed to read your account)
+    static func elevenCredits() async -> (used: Int, limit: Int)? {
+        guard let key = Keychain.get("elevenlabs") else { return nil }
+        var r = URLRequest(url: URL(string: "https://api.elevenlabs.io/v1/user/subscription")!, timeoutInterval: 15)
+        r.setValue(key, forHTTPHeaderField: "xi-api-key")
+        guard let d = await ok(r), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let used = j["character_count"] as? Int, let limit = j["character_limit"] as? Int else { return nil }
+        return (used, limit)
     }
 
     /// ElevenLabs voices on your account (id, name)

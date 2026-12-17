@@ -443,6 +443,15 @@ struct VoiceSettingsView: View {
     @State private var keys: [String: String] = [:]
     @State private var saved: [String: Bool] = [:]
     @State private var elevenVoices: [VoiceOption] = []
+    @State private var elevenCredits: (used: Int, limit: Int)?
+
+    /// the DJ picks that are on your account (all of them until the account list has loaded)
+    private var elevenPicks: [VoiceOption] {
+        guard !elevenVoices.isEmpty else { return VoiceMaker.elevenPicks }
+        let mine = Set(elevenVoices.map(\.id))
+        let have = VoiceMaker.elevenPicks.filter { mine.contains($0.id) }
+        return have.isEmpty ? VoiceMaker.elevenPicks : have
+    }
 
     var body: some View {
         Form {
@@ -479,16 +488,68 @@ struct VoiceSettingsView: View {
                 }
             case .elevenLabs:
                 keySection("elevenlabs", title: "ElevenLabs API key")
-                Section("Voice") {
-                    if elevenVoices.isEmpty {
-                        TextField("Voice ID", text: $settings.elevenVoiceId).autocorrectionDisabled().textInputAutocapitalization(.never)
-                    } else {
-                        Picker("Voice", selection: $settings.elevenVoiceId) {
-                            ForEach(elevenVoices) { Text($0.name).tag($0.id) }
+                Section {
+                    ForEach(elevenPicks) { v in
+                        Button {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { settings.elevenVoiceId = v.id }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(v.name.components(separatedBy: " · ").first ?? v.name).foregroundStyle(.white)
+                                    if v.name.contains(" · ") {
+                                        Text(v.name.components(separatedBy: " · ").dropFirst().joined(separator: " · "))
+                                            .font(.caption).foregroundStyle(Theme.text2)
+                                    }
+                                }
+                                Spacer()
+                                if settings.elevenVoiceId == v.id {
+                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent)
+                                        .transition(.scale.combined(with: .opacity))
+                                }
+                            }
                         }
                     }
+                    let mine = elevenVoices.filter { v in !VoiceMaker.elevenPicks.contains { $0.id == v.id } }
+                    if !mine.isEmpty {
+                        Picker("Your other voices", selection: $settings.elevenVoiceId) {
+                            Text("—").tag("")
+                            ForEach(mine) { Text($0.name).tag($0.id) }
+                        }
+                    }
+                    TextField("Or paste a voice ID", text: $settings.elevenVoiceId).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        .font(.footnote)
+                } header: {
+                    Text("Voice")
+                } footer: {
+                    Text("Pick one, then “Hear it” below (each listen uses a few credits). Voices from the ElevenLabs Voice Library can be used once you add them to your account (paid plans).")
                 }
-                .task { elevenVoices = await VoiceMaker.elevenVoices() }
+                Section {
+                    Picker("Delivery", selection: $settings.voiceDelivery) {
+                        ForEach(VoiceDelivery.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Picker("Model", selection: $settings.elevenModel) {
+                        ForEach(ElevenModel.allCases) { Text($0.title).tag($0) }
+                    }
+                    if let c = elevenCredits {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Credits this month")
+                                Spacer()
+                                Text("\((c.limit - c.used).formatted()) left").foregroundStyle(Theme.text2)
+                            }
+                            ProgressView(value: Double(c.used), total: Double(max(1, c.limit))).tint(Theme.accent)
+                        }
+                    }
+                } header: {
+                    Text("Style")
+                } footer: {
+                    Text("On the free plan, Flash costs half as many credits per line, so the DJ talks twice as long. A DJ line is about 100–200 characters. v3 is the most expressive; if your plan can’t use it, Multilingual is used instead.")
+                }
+                .task {
+                    elevenVoices = await VoiceMaker.elevenVoices()
+                    elevenCredits = await VoiceMaker.elevenCredits()
+                }
             }
 
             Section {

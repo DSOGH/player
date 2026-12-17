@@ -31,16 +31,10 @@ struct DJBoothView: View {
                         DeckCard(label: "NEXT", track: player.nextTrack, analysis: player.analysisNext, tint: Theme.accent2)
                     }
 
+                    BoothTransport()
+
                     mixCard
 
-                    if let a = player.analysisNow, !a.energy.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("NOW · ENERGY").font(.caption2.weight(.bold)).foregroundStyle(Theme.text2)
-                            EnergyView(analysis: a, duration: player.duration, position: clock.position,
-                                       region: player.plan.map { ($0.mixStart, $0.mixEnd + $0.tail) }, tint: Theme.accent)
-                                .frame(height: 70)
-                        }
-                    }
                     if let b = player.analysisNext, !b.energy.isEmpty, let p = player.plan {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("NEXT · ENERGY").font(.caption2.weight(.bold)).foregroundStyle(Theme.text2)
@@ -77,10 +71,41 @@ struct DJBoothView: View {
 
     @ViewBuilder private var mixCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let m = player.mixing {
+            if let m = player.mixing, let wait = player.mixStartsIn {
+                HStack {
+                    Label("MIX LINED UP", systemImage: m.icon).font(.caption.weight(.bold)).foregroundStyle(Theme.accent)
+                    Spacer()
+                    Text("in \(Int(wait.rounded(.up)))s").font(.callout.monospacedDigit().weight(.semibold)).contentTransitionNumeric()
+                }
+                Text(m.label).font(.title3.bold())
+                steps(m.steps)
+                HStack(spacing: 10) {
+                    Button { player.next(userSkip: false) } label: {
+                        Label("Mix right away", systemImage: "bolt.fill")
+                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .foregroundStyle(.white)
+                    }
+                    Button { withAnimation { player.cancelMixNow() } } label: {
+                        Label("Call it off", systemImage: "xmark")
+                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .background(Theme.card2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+                .buttonStyle(PressableStyle())
+                .font(.subheadline.weight(.semibold))
+            } else if let m = player.mixing {
                 Label("Mixing now", systemImage: "dot.radiowaves.left.and.right").font(.caption.weight(.bold)).foregroundStyle(Theme.accent)
                 Text(m.label).font(.title3.bold())
                 steps(m.steps)
+            } else if player.mixNowWaiting {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Getting the next song ready…").font(.headline)
+                        Text("The mix starts as soon as it’s loaded.").font(.caption).foregroundStyle(Theme.text2)
+                    }
+                }
             } else if let p = player.plan {
                 HStack {
                     Label("NEXT MIX", systemImage: p.icon).font(.caption.weight(.bold)).foregroundStyle(Theme.accent)
@@ -107,13 +132,19 @@ struct DJBoothView: View {
                             .background(Theme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .foregroundStyle(.white)
                     }
-                    Button { player.tryAnotherMix() } label: {
-                        Label("Try another move", systemImage: "shuffle")
+                    Button { player.hearMix() } label: {
+                        Label("Hear it", systemImage: "ear")
                             .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .background(Theme.card2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    Button { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { player.tryAnotherMix() } } label: {
+                        Image(systemName: "shuffle")
+                            .frame(width: 44).padding(.vertical, 10)
                             .background(Theme.card2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .disabled(player.plans.count < 2)
                 }
+                .buttonStyle(PressableStyle())
                 .font(.subheadline.weight(.semibold))
                 if player.plans.count > 1 {
                     Text("Idea \(player.planIndex + 1) of \(player.plans.count)").font(.caption2).foregroundStyle(Theme.text3)
@@ -127,6 +158,8 @@ struct DJBoothView: View {
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: player.mixing?.title)
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: player.planIndex)
     }
 
     private func stat(_ label: String, _ value: String) -> some View {
@@ -184,6 +217,74 @@ struct DeckCard: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 5)
         .background(Theme.card2, in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+/// The playing song in the booth: drag along its energy to move through it, with play/pause and the times
+struct BoothTransport: View {
+    @EnvironmentObject var player: PlayerController
+    @EnvironmentObject var clock: PlaybackClock
+    @State private var dragging: Double?
+
+    var body: some View {
+        let dur = max(1, player.duration)
+        let pos = dragging ?? clock.position
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("NOW · DRAG TO MOVE").font(.caption2.weight(.bold)).foregroundStyle(Theme.text2)
+                Spacer()
+                if let p = player.plan, player.mixing == nil {
+                    Button { player.hearMix() } label: {
+                        Label("Jump to the mix", systemImage: "arrow.right.to.line").font(.caption.weight(.semibold))
+                    }
+                    .disabled(p.mixStart - 6 <= clock.position)
+                }
+            }
+            GeometryReader { g in
+                let w = max(1, g.size.width)
+                Group {
+                    if let a = player.analysisNow, !a.energy.isEmpty {
+                        EnergyView(analysis: a, duration: dur, position: pos,
+                                   region: player.plan.map { ($0.mixStart, $0.mixEnd + $0.tail) }, tint: Theme.accent)
+                    } else {
+                        ZStack(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 10).fill(Theme.card)
+                            RoundedRectangle(cornerRadius: 10).fill(Theme.accent.opacity(0.5))
+                                .frame(width: CGFloat(pos / dur) * w)
+                        }
+                    }
+                }
+                .scaleEffect(y: dragging == nil ? 1 : 1.08)
+                .animation(.spring(response: 0.25, dampingFraction: 0.7), value: dragging == nil)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { v in dragging = Double(clamp(v.location.x / w, 0, 1)) * dur }
+                        .onEnded { v in
+                            player.seek(to: Double(clamp(v.location.x / w, 0, 1)) * dur)
+                            if Settings.shared.haptics { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                            dragging = nil
+                        }
+                )
+            }
+            .frame(height: 70)
+            HStack(spacing: 14) {
+                Text(formatTime(pos)).font(.caption.monospacedDigit()).foregroundStyle(Theme.text2)
+                Spacer()
+                Button { player.seek(to: max(0, clock.position - 15)) } label: { Image(systemName: "gobackward.15") }
+                Button { player.togglePlay() } label: {
+                    Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 34))
+                }
+                Button { player.seek(to: min(dur - 1, clock.position + 15)) } label: { Image(systemName: "goforward.15") }
+                Spacer()
+                Text("-" + formatTime(max(0, dur - pos))).font(.caption.monospacedDigit()).foregroundStyle(Theme.text2)
+            }
+            .font(.title3)
+            .buttonStyle(PressableStyle(scale: 0.85))
+            .foregroundStyle(.white)
+        }
+        .padding()
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 

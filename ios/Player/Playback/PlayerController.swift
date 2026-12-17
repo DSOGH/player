@@ -155,10 +155,30 @@ final class PlayerController: ObservableObject {
         saveQueue()
     }
 
+    /// The DJ start screen: play this set (or, keeping the song that's on, make it what comes next)
+    /// and let the DJ put it in a mixable order
+    func startDJ(_ tracks: [Track], from: String, keepCurrent: Bool = false) {
+        var seen = Set<String>()
+        let list = tracks.filter { !library.isHidden($0) && seen.insert($0.id).inserted }
+        guard !list.isEmpty else {
+            AppModel.shared.showToast("Nothing to play there")
+            return
+        }
+        if keepCurrent, let cur = current, activeMix == nil {
+            queue = Array(queue.prefix(index + 1 + queuedCount)) + list.filter { $0.id != cur.id && (!downloads.offline || downloads.has($0)) }
+            playingFrom = from
+            queueChanged()
+        } else {
+            play(list, from: from)
+        }
+        Task { await djOrderQueue() }
+    }
+
     /// Shuffle the songs, then let the DJ put them in a mixable order (tempo, key, energy)
     func playDJSet(_ tracks: [Track], from: String) {
-        // songs you hid from the DJ stay out
-        let allowed = tracks.filter { !library.isHidden($0) }
+        // songs you hid from the DJ (or skipped this session) stay out
+        let (avoid, _) = sessionAvoid
+        let allowed = tracks.filter { !library.isHidden($0) && !avoid.contains($0.id) }
         play(Array((allowed.isEmpty ? tracks : allowed).shuffled().prefix(300)), from: from)
         Task { await djOrderQueue() }
     }
@@ -182,7 +202,8 @@ final class PlayerController: ObservableObject {
     }
 
     func startRadio(_ seed: Track) {
-        let more = library.radio(seed: seed, exclude: [seed.id], count: 40)
+        let (avoid, avoidArtists) = sessionAvoid
+        let more = library.radio(seed: seed, exclude: [seed.id], count: 40, avoid: avoid, avoidArtists: avoidArtists)
         play([seed] + more, from: "Radio · \(seed.title)")
         Task { await djOrderQueue() }
     }
@@ -378,7 +399,7 @@ final class PlayerController: ObservableObject {
                 // it'll be loaded when it's its turn
                 if token == prepToken, mixNowWaiting {
                     mixNowWaiting = false
-                    next()
+                    self.next(userSkip: false)
                 }
             }
         }
@@ -386,9 +407,12 @@ final class PlayerController: ObservableObject {
 
     private func appendRadio(seed: Track) {
         let exclude = Set(queue.map(\.id) + library.history.prefix(60))
+        let (avoid, avoidArtists) = sessionAvoid
+        let recent = Array(queue[max(0, index - 5)...min(index, queue.count - 1)])
         let more = downloads.offline
-            ? Array(library.radio(seed: seed, exclude: exclude, count: 400).filter { downloads.has($0) }.prefix(25))
-            : library.radio(seed: seed, exclude: exclude, count: 25)
+            ? Array(library.radio(seed: seed, exclude: exclude, count: 400, avoid: avoid, avoidArtists: avoidArtists, context: recent)
+                .filter { downloads.has($0) }.prefix(25))
+            : library.radio(seed: seed, exclude: exclude, count: 25, avoid: avoid, avoidArtists: avoidArtists, context: recent)
         guard !more.isEmpty else { return }
         queue.append(contentsOf: more)
         saveQueue()
@@ -407,12 +431,66 @@ final class PlayerController: ObservableObject {
         voice.prepare(from: cur, to: next, plan: plan, analysis: other.analysis, mode: settings.voice)
     }
 
-    func replan() { if activeMix == nil { makePlans() } }
+    func replan() {
+        if mixStartsIn != nil { dropPendingMix() }
+        if activeMix == nil { makePlans() }
+    }
 
     /// DJ Booth: use the next-best idea for this transition
     func tryAnotherMix() {
+        if mixStartsIn != nil { dropPendingMix() }
         guard activeMix == nil, plans.count > 1 else { return }
         planIndex = (planIndex + 1) % plans.count
+    }
+
+    // MARK: - skips
+
+    /// Songs skipped early in this listening session stay away for the rest of it (not for ever),
+    /// and an artist skipped twice sits out too.
+    private var skipped: Set<String> = []
+    private var skippedArtists: [String: Int] = [:]
+    private var lastSkip = Date.distantPast
+
+    var sessionAvoid: (Set<String>, Set<String>) {
+        guard settings.learnSkips, Date().timeIntervalSince(lastSkip) < 3 * 3600 else { return ([], []) }
+        return (skipped, Set(skippedArtists.filter { $0.value >= 2 }.keys))
+    }
+
+    private func noteSkip() {
+        guard settings.learnSkips, isPlaying, let t = current, activeMix == nil else { return }
+        let p = position
+        guard p > 2, p < min(45, max(10, duration * 0.5)) else { return }
+        if Date().timeIntervalSince(lastSkip) > 3 * 3600 {
+            skipped = []
+            skippedArtists = [:]
+        }
+        lastSkip = Date()
+        skipped.insert(t.id)
+        let n = skippedArtists[t.artistKey, default: 0] + 1
+        skippedArtists[t.artistKey] = n
+        // on the radio / a DJ set, the DJ also drops what's coming up by an artist you keep skipping
+        let auto = playingFrom.hasPrefix("Radio") || playingFrom.contains("DJ")
+        guard auto, n >= 2 else { return }
+        let from = index + 1 + queuedCount + 1      // leave the song that's already loaded alone
+        guard from < queue.count else { return }
+        let keep = queue[from...].filter { $0.artistKey != t.artistKey && !skipped.contains($0.id) }
+        if keep.count != queue.count - from {
+            queue = Array(queue.prefix(from)) + keep
+            saveQueue()
+        }
+    }
+
+    /// "Hear it": jump to a few seconds before the next mix, keeping the same move
+    func hearMix() {
+        guard let p = plan, mixing == nil else { return }
+        let keep = p
+        seek(to: max(0, p.mixStart - 6))
+        if let i = plans.firstIndex(of: keep) {
+            planIndex = i
+        } else if mixing == nil, keep.mixStart > position + 0.5 {
+            plans.insert(keep, at: 0)
+            planIndex = 0
+        }
     }
 
     // MARK: - the mix
@@ -426,7 +504,7 @@ final class PlayerController: ObservableObject {
         if mixNowWaiting, CACurrentMediaTime() - mixNowAskedAt > 25 {
             // the next song never got ready: just go
             mixNowWaiting = false
-            next()
+            next(userSkip: false)
         }
         if let m = activeMix {
             let t = m.elapsed
@@ -438,7 +516,9 @@ final class PlayerController: ObservableObject {
             }
             if t >= m.plan.totalLength { finishMix(m) }
         } else if isPlaying, let p = plan, let pid = preparedFor, pid == nextTrack?.id {
-            if pos >= p.mixStart - 1.2 {
+            // The mix is handed to the audio clock a few seconds early and starts there to the sample.
+            // (With the screen off iOS can run this timer late, so waiting for the last moment missed mixes.)
+            if pos >= p.mixStart - 4 {
                 if pos <= p.mixStart - 0.06 {
                     beginMix(p)
                 } else if p.style != .gapless {
@@ -686,7 +766,8 @@ final class PlayerController: ObservableObject {
         if preparedFor == nil { prepareNext() } else { makePlans() }
     }
 
-    func next() {
+    func next(userSkip: Bool = true) {
+        if userSkip { noteSkip() }
         mixNowWaiting = false
         // a Mix now still waiting for its bar line: skip the wait and go now (quick move below)
         dropPendingMix()
@@ -721,11 +802,11 @@ final class PlayerController: ObservableObject {
     func mixNow() {
         guard isPlaying, current != nil else { return }
         if activeMix != nil {
-            if mixStartsIn != nil { next() }
+            if mixStartsIn != nil { next(userSkip: false) }
             return
         }
         guard settings.transition != .gapless, let ni = nextIndex, ni != index, let cur = current else {
-            next()
+            next(userSkip: false)
             return
         }
         guard preparedFor == queue[ni].id, other.isLoaded else {
@@ -739,7 +820,7 @@ final class PlayerController: ObservableObject {
                                 beatMatch: settings.beatMatch, maxStretch: settings.maxTempoChange / 100,
                                 lead: settings.mixNowLead)
         beginMix(p)
-        if activeMix == nil { next() }
+        if activeMix == nil { next(userSkip: false) }
     }
 
     func previous() {
@@ -806,7 +887,8 @@ final class PlayerController: ObservableObject {
         let rest = queue.dropFirst(keep).filter { ids.contains($0.id) }
         guard rest.count >= 2, activeMix == nil else { return }
         let others = queue.dropFirst(keep).filter { !ids.contains($0.id) }
-        let ordered = DJSet.order(Array(rest), analyses: analyses, after: queue.prefix(keep).last.flatMap { analyses[$0.id] } ?? deck.analysis)
+        let ordered = DJSet.order(Array(rest), analyses: analyses, after: queue.prefix(keep).last.flatMap { analyses[$0.id] } ?? deck.analysis,
+                                  afterTrack: queue.prefix(keep).last)
         queue = Array(queue.prefix(keep)) + ordered + others
         queueChanged()
     }
@@ -1016,22 +1098,33 @@ enum DJSet {
         return c
     }
 
-    static func order(_ tracks: [Track], analyses: [String: Analysis], after: Analysis?) -> [Track] {
+    /// songs from different worlds (rap → post-grunge) cost a lot more than a tempo jump
+    static func genreCost(_ a: Track?, _ b: Track) -> Double {
+        guard let a else { return 0 }
+        let fa = GenreFamily.of(a.genre), fb = GenreFamily.of(b.genre)
+        if fa.isEmpty || fb.isEmpty { return a.artistKey == b.artistKey ? -1 : 2 }
+        if fa.isDisjoint(with: fb) { return GenreFamily.neighbours(fa).isDisjoint(with: fb) ? 18 : 7 }
+        return -2 * GenreFamily.overlap(a.genre, b.genre)
+    }
+
+    static func order(_ tracks: [Track], analyses: [String: Analysis], after: Analysis?, afterTrack: Track? = nil) -> [Track] {
         var known = tracks.filter { analyses[$0.id] != nil }
         let unknown = tracks.filter { analyses[$0.id] == nil }
         var out: [Track] = []
         var cur = after
+        var curT = afterTrack
         if cur == nil, let first = known.min(by: { (analyses[$0.id]?.bpm ?? 999) < (analyses[$1.id]?.bpm ?? 999) }) {
             out.append(first)
             known.removeAll { $0.id == first.id }
             cur = analyses[first.id]
+            curT = first
         }
         while !known.isEmpty, let c = cur {
             var bi = 0
             var bc = Double.infinity
             for (i, t) in known.enumerated() {
                 guard let an = analyses[t.id] else { continue }
-                let v = cost(c, an)
+                let v = cost(c, an) + genreCost(curT, t)
                 if v < bc {
                     bc = v
                     bi = i
@@ -1040,6 +1133,7 @@ enum DJSet {
             let t = known.remove(at: bi)
             out.append(t)
             cur = analyses[t.id]
+            curT = t
         }
         return out + known + unknown
     }

@@ -60,8 +60,10 @@ struct CarModeView: View {
                                        tint: library.isLiked(t) ? Theme.accent : .white) { library.toggleLike(t) }
                         }
                         if settings.transition == .dj {
-                            wideButton(player.mixing == nil ? "Mix now" : "Mixing…", "dial.medium.fill", tint: .white) { player.mixNow() }
-                                .disabled(player.mixing != nil || !player.isPlaying)
+                            let waiting = player.mixStartsIn != nil
+                            wideButton(player.mixNowWaiting ? "Getting ready…" : player.mixing == nil ? "Mix now" : waiting ? "Go now" : "Mixing…",
+                                       waiting ? "bolt.fill" : "dial.medium.fill", tint: .white) { player.mixNow() }
+                                .disabled((player.mixing != nil && !waiting) || !player.isPlaying)
                         }
                     }
                     .frame(height: landscape ? 64 : 76)

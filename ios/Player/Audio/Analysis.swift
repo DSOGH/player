@@ -113,7 +113,8 @@ actor AnalysisStore {
     func analyze(_ t: Track, url: URL, full: Bool = true) async -> Analysis? {
         if let a = cached(t.id), a.full || !full { return a }
         if let r = running[t.id] { return await r.value }
-        let task = Task.detached(priority: .utility) { () -> Analysis? in
+        // measured while the song before plays: high enough that it's ready with the screen off too
+        let task = Task.detached(priority: .userInitiated) { () -> Analysis? in
             try? Analyzer.analyze(url: url, full: full)
         }
         running[t.id] = task

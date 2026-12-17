@@ -220,6 +220,7 @@ struct DJCard: View {
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var settings: Settings
     @State private var spin = false
+    @State private var starting = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -242,8 +243,7 @@ struct DJCard: View {
             }
             HStack(spacing: 10) {
                 Button {
-                    let pool = library.likedTracks.count >= 25 ? library.likedTracks : library.tracks
-                    player.playDJSet(pool, from: "DJ")
+                    starting = true
                 } label: {
                     Label("Start the DJ", systemImage: "play.fill")
                         .font(.headline)
@@ -274,6 +274,7 @@ struct DJCard: View {
             in: RoundedRectangle(cornerRadius: 20, style: .continuous)
         )
         .shadow(color: Theme.accent.opacity(0.35), radius: 20, y: 8)
+        .sheet(isPresented: $starting) { DJStartView().presentationDetents([.large]) }
     }
 }
 
