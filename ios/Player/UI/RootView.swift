@@ -181,6 +181,12 @@ struct MainView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 Color.clear.frame(height: statusPillRoom(top: geo.safeAreaInsets.top, height: size.height))
             }
+            // opened up, buttons sit low on a wide screen: lift them clear of the home bar, and let a tap
+            // there reach the button first (a swipe up still goes home, it just takes a second swipe)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Color.clear.frame(height: split ? max(0, 26 - geo.safeAreaInsets.bottom) : 0)
+            }
+            .defersSystemGestures(on: split ? .bottom : [])
         }
         .ignoresSafeArea(.keyboard)
         .overlay(alignment: .top) {

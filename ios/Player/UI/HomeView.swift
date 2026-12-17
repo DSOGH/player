@@ -85,6 +85,7 @@ struct HomeView: View {
                     .padding(.horizontal)
                 ReplayBanner()
                     .padding(.horizontal)
+                FriendsListeningShelf()
 
                 if !library.recentAlbums.isEmpty {
                     AlbumShelf(title: "Jump back in", albums: library.recentAlbums)
@@ -321,6 +322,54 @@ struct QuickGrid: View {
                     .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+
+/// Friends listening right now, at a glance (tap one to open your chat)
+struct FriendsListeningShelf: View {
+    @EnvironmentObject var friends: FriendsService
+    @EnvironmentObject var app: AppModel
+
+    private var listening: [Friend] {
+        let now = Date().timeIntervalSince1970 * 1000
+        return friends.list
+            .filter { f in f.np != nil && (f.npAt.map { now - $0 < 15 * 60 * 1000 } ?? false) }
+            .sorted { ($0.npAt ?? 0) > ($1.npAt ?? 0) }
+    }
+
+    var body: some View {
+        if !listening.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    SectionHeader(title: "Friends listening")
+                    if friends.live { LiveBars(color: Theme.green).padding(.bottom, 2) }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(listening) { f in
+                            Button { app.open(.chat(f.id)) } label: {
+                                HStack(spacing: 10) {
+                                    FriendAvatar(friend: f, size: 40)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(f.shownName).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                        ListeningLine(title: f.np?.title ?? "", artist: f.np?.artist ?? "", at: f.npAt ?? 0)
+                                    }
+                                    .frame(maxWidth: 190, alignment: .leading)
+                                }
+                                .padding(10)
+                                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .foregroundStyle(.white)
+                            }
+                            .buttonStyle(PressableStyle())
+                            .transition(.scale(scale: 0.9).combined(with: .opacity))
+                        }
+                    }
+                    .padding(.horizontal)
+                    .animation(.spring(response: 0.4, dampingFraction: 0.8), value: listening.map(\.id))
+                }
             }
         }
     }

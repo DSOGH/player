@@ -49,6 +49,8 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
     func message(from f: Friend, _ m: ChatMessage, viewing: Bool) {
         let s = Settings.shared
         guard s.notifyMessages, m.at / 1000 >= since - 1 else { return }
+        // the ntfy app already buzzed for this one
+        if s.ntfyAlerts, UIApplication.shared.applicationState != .active { return }
         // in the chat already, with the app open: nothing to tell
         if viewing, UIApplication.shared.applicationState == .active { return }
         let body: String
@@ -65,6 +67,7 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
     func friendAdded(_ name: String, id: String) {
         guard Settings.shared.notifyMessages else { return }
+        if Settings.shared.ntfyAlerts, UIApplication.shared.applicationState != .active { return }
         post(id: "hello-\(id)", title: "New friend", body: "\(name) added you on Player", thread: id, info: ["friend": id])
     }
 
@@ -115,15 +118,22 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
         let friend = response.notification.request.content.userInfo["friend"] as? String
         Task { @MainActor in
-            if let friend {
-                let app = AppModel.shared
-                app.player.showNowPlaying = false
-                app.tab = 3
-                app.paths[3] = NavigationPath()
-                app.paths[3].append(Route.chat(friend))
-            }
+            if let friend { Notifier.openChat(friend) }
             completionHandler()
         }
+    }
+
+    /// the chat with this friend, on top of the Friends tab (from a notification or a ntfy alert)
+    static func openChat(_ friend: String) {
+        let app = AppModel.shared
+        guard app.profiles.friends.list.contains(where: { $0.id == friend }) else {
+            app.tab = 3
+            return
+        }
+        app.player.showNowPlaying = false
+        app.tab = 3
+        app.paths[3] = NavigationPath()
+        app.paths[3].append(Route.chat(friend))
     }
 
     // MARK: background refresh

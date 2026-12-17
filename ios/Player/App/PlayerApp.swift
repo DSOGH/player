@@ -22,7 +22,10 @@ struct PlayerApp: App {
                 .onOpenURL { url in
                     // dsoghplayer://friend/<code>, or a website friend link
                     let s = url.absoluteString
-                    if let song = SongLink.parse(url) {
+                    if url.scheme == "dsoghplayer", url.host == "chat" {
+                        // tapped a ntfy alert: open that chat
+                        Notifier.openChat(url.lastPathComponent)
+                    } else if let song = SongLink.parse(url) {
                         app.openSharedSong(song)
                     } else if FriendsService.parseCode(s) != nil {
                         app.incomingFriendCode = s
@@ -42,6 +45,8 @@ struct PlayerApp: App {
                 }
             case .active:
                 Task { await app.profiles.pull() }
+                // the live line to the relay may have died while the app was asleep
+                app.profiles.friends.startStream(force: true)
                 app.player.checkCar()
             default:
                 break

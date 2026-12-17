@@ -82,9 +82,9 @@ struct NowPlayingView: View {
                             Spacer(minLength: 12)
                         }
                         if classic {
-                            classicBottom.padding(.bottom, 10)
+                            classicBottom.padding(.bottom, embedded ? 14 : 10)
                         } else {
-                            bottomBar.padding(.bottom, 10)
+                            bottomBar.padding(.bottom, embedded ? 14 : 10)
                         }
                     }
                 }

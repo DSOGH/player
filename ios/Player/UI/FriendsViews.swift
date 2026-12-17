@@ -458,7 +458,7 @@ struct FriendsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(f.shownName).font(.body.weight(.semibold))
                 if let np = f.np, let at = f.npAt, Date().timeIntervalSince1970 * 1000 - at < 30 * 60 * 1000 {
-                    Label("\(np.title) · \(np.artist)", systemImage: "waveform").font(.caption).foregroundStyle(Theme.accent).lineLimit(1)
+                    ListeningLine(title: np.title, artist: np.artist, at: at)
                 } else if let last = friends.chats[f.id]?.last {
                     Text(preview(last)).font(.caption).foregroundStyle(Theme.text2).lineLimit(1)
                 }
@@ -600,8 +600,10 @@ struct ChatView: View {
             ScrollView {
                 LazyVStack(spacing: 8) {
                     if let f = friend, let np = f.np, let at = f.npAt, Date().timeIntervalSince1970 * 1000 - at < 30 * 60 * 1000 {
-                        Label("Listening to \(np.title) · \(np.artist)", systemImage: "waveform")
-                            .font(.caption).foregroundStyle(Theme.accent).padding(.bottom, 6)
+                        ListeningLine(title: np.title, artist: np.artist, at: at, prefix: "Listening to ")
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(Theme.accent.opacity(0.12), in: Capsule())
+                            .padding(.bottom, 6)
                     }
                     ForEach(messages) { m in
                         bubble(m).id(m.mid)
@@ -826,5 +828,49 @@ enum SongLink {
         func v(_ k: String) -> String? { items.first { $0.name == k }?.value }
         return SharedSong(title: title, artist: v("artist") ?? "", album: v("album"), year: nil, duration: nil,
                           at: v("at").flatMap(Double.init))
+    }
+}
+
+
+/// "listening to", with bars that move while it's recent and how long ago it started
+struct ListeningLine: View {
+    let title: String
+    let artist: String
+    /// when they started it (ms since 1970)
+    let at: Double
+    var prefix = ""
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+            let mins = max(0, Int((ctx.date.timeIntervalSince1970 * 1000 - at) / 60000))
+            let live = mins < 6
+            HStack(spacing: 6) {
+                if live { LiveBars() } else { Image(systemName: "waveform").font(.caption2) }
+                Text(prefix + "\(title) · \(artist)").lineLimit(1)
+                Text(live ? "now" : "\(mins)m").foregroundStyle(Theme.text3).layoutPriority(1)
+            }
+            .font(.caption)
+            .foregroundStyle(live ? Theme.accent : Theme.text2)
+            .animation(.easeInOut(duration: 0.3), value: live)
+        }
+    }
+}
+
+/// three little bars bouncing, like an equalizer
+struct LiveBars: View {
+    var color: Color = Theme.accent
+    @State private var up = false
+    private let lows: [CGFloat] = [4, 9, 5], highs: [CGFloat] = [11, 5, 12], speeds = [0.42, 0.55, 0.48]
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 2) {
+            ForEach(0..<3, id: \.self) { i in
+                Capsule().fill(color)
+                    .frame(width: 3, height: up ? highs[i] : lows[i])
+                    .animation(.easeInOut(duration: speeds[i]).repeatForever(autoreverses: true), value: up)
+            }
+        }
+        .frame(height: 12, alignment: .bottom)
+        .onAppear { up = true }
     }
 }

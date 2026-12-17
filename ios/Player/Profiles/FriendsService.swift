@@ -22,6 +22,10 @@ final class FriendsService: ObservableObject {
     private var selfKids: Set<String> = []
     private var profileId: String?
     private var pollTask: Task<Void, Never>?
+    /// the live connection to the relay: messages arrive the moment they're sent
+    private var streamTask: Task<Void, Never>?
+    private var streamFor = ""
+    @Published private(set) var live = false
     private var selfTimer: Task<Void, Never>?
     private var sig = ""
     private var fromSelf = false
@@ -38,6 +42,10 @@ final class FriendsService: ObservableObject {
     private static func topic(_ id: String) -> String { "plyr_\(id)" }
     private static func npTopic(_ id: String) -> String { "plyr_\(id)_np" }
     private static func selfTopic(_ id: String) -> String { "plyr_\(id)_s" }
+    /// a plain "you've got a message" (no content) that the free ntfy app can show while Player is closed
+    static func bellTopic(_ id: String) -> String { "plyr_\(id)_b" }
+    /// the topics to subscribe to in the ntfy app (one per identity friends know you by)
+    var bellTopics: [String] { ids.map(Self.bellTopic) }
     private var inbox: String { ids.flatMap { [Self.topic($0), Self.npTopic($0), Self.selfTopic($0)] }.joined(separator: ",") }
 
     // MARK: - files
@@ -62,6 +70,10 @@ final class FriendsService: ObservableObject {
     func unload() {
         pollTask?.cancel()
         pollTask = nil
+        streamTask?.cancel()
+        streamTask = nil
+        streamFor = ""
+        live = false
         profileId = nil
         me = nil
         list = []
@@ -369,6 +381,26 @@ final class FriendsService: ObservableObject {
         return ((res.1 as? HTTPURLResponse)?.statusCode ?? 0) < 300
     }
 
+    /// Wakes the friend's phone through the ntfy app (if they use it) with who it's from, never what it says:
+    /// the message itself stays encrypted. Tapping it opens the chat in Player.
+    private func ring(_ f: Friend, type: String, from: String) {
+        guard let url = URL(string: "\(relay)/\(Self.bellTopic(f.id))") else { return }
+        let who = String((me?.name ?? "A friend").prefix(40))
+        let what: String
+        switch type {
+        case "song": what = "sent you a song"
+        case "hello": what = "added you as a friend"
+        default: what = "sent you a message"
+        }
+        var r = URLRequest(url: url, timeoutInterval: 15)
+        r.httpMethod = "POST"
+        r.httpBody = Data("\(who) \(what)".utf8)
+        r.setValue("Player", forHTTPHeaderField: "Title")
+        r.setValue(type == "song" ? "notes" : "speech_balloon", forHTTPHeaderField: "Tags")
+        r.setValue("dsoghplayer://chat/\(from)", forHTTPHeaderField: "Click")
+        Task { _ = try? await URLSession.shared.data(for: r) }
+    }
+
     @discardableResult
     func send(_ f: Friend, _ body: JSONDict, store: Bool = true) async -> ChatMessage? {
         guard let m = me else { return nil }
@@ -390,6 +422,7 @@ final class FriendsService: ObservableObject {
             env = seal(msg, kid: f.kid)
         }
         if let env { ok = await post(topic, env, cache: true) } else { ok = false }
+        if ok, ["text", "song", "hello"].contains(type) { ring(f, type: type, from: msg.string("from") ?? m.id) }
         if store, var s = stored {
             s.state = ok ? "sent" : "failed"
             replace(s, in: f.id)
@@ -490,16 +523,61 @@ final class FriendsService: ObservableObject {
     private func restartPolling() {
         pollTask?.cancel()
         guard me != nil else { return }
+        startStream()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                // in the background it keeps listening while music plays (the app is awake then anyway)
+                // a check now and then in case the live connection is down (it reconnects by itself)
                 let bg = UIApplication.shared.applicationState == .background
-                if !bg || AppModel.shared.player.isPlaying { await self.poll() }
-                let wait: UInt64 = bg ? 30 : self.viewing != nil ? 3 : 15
+                if !self.live, !bg || AppModel.shared.player.isPlaying { await self.poll() }
+                let wait: UInt64 = self.live ? 60 : bg ? 30 : self.viewing != nil ? 3 : 10
                 try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
             }
         }
+    }
+
+    /// (Re)open the live connection. `force` after coming back from the background, when it may have died quietly.
+    func startStream(force: Bool = false) {
+        guard me != nil else { return }
+        let topics = inbox
+        guard !topics.isEmpty else { return }
+        if !force, streamTask != nil, streamFor == topics { return }
+        streamTask?.cancel()
+        streamFor = topics
+        streamTask = Task { [weak self] in
+            var backoff: UInt64 = 1
+            while !Task.isCancelled {
+                guard let self else { return }
+                let held = await self.listen(topics)
+                guard !Task.isCancelled else { return }
+                backoff = held ? 1 : min(30, backoff * 2)
+                try? await Task.sleep(nanoseconds: backoff * 1_000_000_000)
+            }
+        }
+    }
+
+    /// one live connection to the relay; true if it stayed up for a while
+    private func listen(_ topics: String) async -> Bool {
+        guard let m = me else { return false }
+        let since = (m.last.flatMap { $0 == "all" ? nil : $0 }) ?? "12h"
+        var c = URLComponents(string: "\(relay)/\(topics)/json")
+        c?.queryItems = [URLQueryItem(name: "since", value: since)]
+        guard let url = c?.url else { return false }
+        // the relay sends a keep-alive every 45 s or so; quiet for longer means the line is dead
+        let r = URLRequest(url: url, timeoutInterval: 100)
+        let began = Date()
+        do {
+            let (bytes, res) = try await URLSession.shared.bytes(for: r)
+            guard (res as? HTTPURLResponse)?.statusCode == 200 else { return false }
+            live = true
+            for try await line in bytes.lines {
+                if Task.isCancelled { break }
+                guard let evt = JSONTools.parse(Data(line.utf8)) else { continue }
+                await handle(evt)
+            }
+        } catch {}
+        live = false
+        return Date().timeIntervalSince(began) > 20
     }
 
     func poll() async {

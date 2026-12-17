@@ -182,6 +182,8 @@ final class Settings: ObservableObject {
     @Published var songCleanup: SongCleanup { didSet { d.set(songCleanup.rawValue, forKey: "songCleanup") } }
     /// delete played songs when the app is closed (or put away while nothing's playing)
     @Published var cleanOnClose: Bool { didSet { d.set(cleanOnClose, forKey: "cleanOnClose") } }
+    /// alerts while Player is closed come from the ntfy app (so Player doesn't buzz a second time in the background)
+    @Published var ntfyAlerts: Bool { didSet { d.set(ntfyAlerts, forKey: "ntfyAlerts") } }
     @Published var beatPulse: Bool { didSet { d.set(beatPulse, forKey: "beatPulse") } }
     /// time-stretch instead of turntable-style speed when beat-matching (keeps the key, costs some quality)
     @Published var keyLock: Bool { didSet { d.set(keyLock, forKey: "keyLock"); onSound?() } }
@@ -240,7 +242,7 @@ final class Settings: ObservableObject {
             "transition": "dj", "djStyle": "auto", "crossfadeSeconds": 6.0, "beatMatch": true,
             "maxTempoChange": 6.0, "skipSilence": true, "gaplessAlbums": true, "voice": "off",
             "voiceDuck": 0.3, "leveling": true, "eqOn": false, "autoplay": true, "reportPlays": true,
-            "cacheLimitGB": 2.0, "songCleanup": "everyTwo", "cleanOnClose": true, "beatPulse": true, "keyLock": false, "splitLayout": true, "splitSwap": false,
+            "cacheLimitGB": 2.0, "songCleanup": "everyTwo", "cleanOnClose": true, "ntfyAlerts": false, "beatPulse": true, "keyLock": false, "splitLayout": true, "splitSwap": false,
             "splitGap": 0.0, "carModeAuto": true, "shareNowPlaying": false, "friendRelay": "https://ntfy.sh",
             "cloudSync": true, "voiceEngine": "system", "aiWriter": true, "writerModel": "openai/gpt-4o-mini",
             "cloudVoice": "ash", "elevenVoiceId": "21m00Tcm4TlvDq8ikWAM",
@@ -268,6 +270,7 @@ final class Settings: ObservableObject {
         cacheLimitGB = d.double(forKey: "cacheLimitGB")
         songCleanup = SongCleanup(rawValue: d.string(forKey: "songCleanup") ?? "") ?? .everyTwo
         cleanOnClose = d.bool(forKey: "cleanOnClose")
+        ntfyAlerts = d.bool(forKey: "ntfyAlerts")
         beatPulse = d.bool(forKey: "beatPulse")
         keyLock = d.bool(forKey: "keyLock")
         splitLayout = d.bool(forKey: "splitLayout")

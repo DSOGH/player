@@ -52,6 +52,7 @@ struct SettingsView: View {
             Section {
                 row("Screens & car", "car.fill", .gray, value: nil) { ScreenSettingsPage() }
                 row("Plex & library", "server.rack", .yellow, value: app.account?.server?.name) { PlexSettingsPage() }
+                row("Add music", "plus.rectangle.on.folder.fill", .indigo, value: nil) { AddMusicPage() }
                 row("Storage", "internaldrive.fill", .gray, value: nil) { StorageSettingsPage() }
                 row("About", "info.circle.fill", .blue, value: version) { AboutPage() }
             }
@@ -434,13 +435,53 @@ struct NotificationSettingsPage: View {
                 Toggle("Show what they said", isOn: $settings.notifyPreview).disabled(!settings.notifyMessages)
                 Toggle("When friends start listening", isOn: $settings.notifyFriends)
             } footer: {
-                Text("Player checks for messages itself: right away while it’s open or playing music, and every so often in the background when iOS lets it (Background App Refresh must be on for Player).")
+                Text("While Player is open or playing music, messages arrive instantly. When it's closed, iOS doesn't let it check for messages, except now and then if Background App Refresh is on. For alerts that always come through, use the ntfy app below.")
             }
             .listRowBackground(Theme.card)
+            ClosedAppAlertsSection()
         }
         .task { await notifier.refreshStatus() }
         .onChange(of: settings.notifyMessages) { on in if on, notifier.allowed == nil { notifier.ask() } }
         .onChange(of: settings.notifyFriends) { on in if on, notifier.allowed == nil { notifier.ask() } }
+    }
+}
+
+/// Alerts while Player is closed, through the free ntfy app: friends' phones ring your topic with
+/// "Name sent you a message" (never the message itself), and tapping it opens the chat in Player.
+struct ClosedAppAlertsSection: View {
+    @EnvironmentObject var settings: Settings
+    @EnvironmentObject var friends: FriendsService
+    @State private var copied: String?
+
+    var body: some View {
+        Section {
+            Link(destination: URL(string: "https://apps.apple.com/app/ntfy/id1625396347")!) {
+                Label("Get the ntfy app (free)", systemImage: "arrow.down.app.fill")
+            }
+            ForEach(friends.bellTopics, id: \.self) { topic in
+                Button {
+                    UIPasteboard.general.string = topic
+                    withAnimation { copied = topic }
+                    if settings.haptics { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Your alert topic").foregroundStyle(.white)
+                            Text(topic).font(.caption.monospaced()).foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.middle)
+                        }
+                        Spacer()
+                        Image(systemName: copied == topic ? "checkmark.circle.fill" : "doc.on.doc")
+                            .foregroundStyle(copied == topic ? Theme.green : Theme.accent)
+                    }
+                }
+            }
+            Toggle("I get alerts from the ntfy app", isOn: $settings.ntfyAlerts)
+        } header: {
+            Text("When Player is closed")
+        } footer: {
+            Text("1. Install ntfy. 2. Copy your alert topic above. 3. In ntfy tap +, paste it" + (settings.relayBase == "https://ntfy.sh" ? "" : ", turn on “Use another server” and enter \(settings.relayBase)") + ", and subscribe. Friends using this version of Player then ring it with who sent something (never what they said; messages stay encrypted), and tapping the alert opens the chat. Turn on the switch so Player doesn't buzz twice.")
+        }
+        .listRowBackground(Theme.card)
     }
 }
 
