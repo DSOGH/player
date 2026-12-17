@@ -381,11 +381,28 @@ enum URLActions {
             if app.library.isLiked(t) { said = "\(t.title) is already in your Liked Songs."; break }
             app.library.toggleLike(t, ep: app.endpoint)
             said = "Added \(t.title) to your Liked Songs."
+            announce("Liked it.")
         case "addto":
             guard let t = app.player.current else { said = "Nothing's playing right now."; break }
             guard let pl = IntentRunner.findPlaylist(q) else { said = "Couldn’t find a playlist called “\(q)”"; break }
             let n = app.library.add([t], to: pl.id)
             said = n == 0 ? "\(t.title) is already in \(pl.name)." : "Added \(t.title) to \(pl.name)."
+            announce(n == 0 ? "It's already in \(pl.name)." : "Added to \(pl.name).")
+        case "addsong":
+            if let why = await IntentRunner.notReady() { said = why; break }
+            let parts = q.components(separatedBy: "\n")
+            guard parts.count == 2, let pl = IntentRunner.findPlaylist(parts[1]) else { said = "Couldn’t find that playlist"; break }
+            guard let t = IntentRunner.findSongs(parts[0]).first else { said = "Couldn’t find “\(parts[0])” in your library"; break }
+            let n = app.library.add([t], to: pl.id)
+            said = n == 0 ? "\(t.title) is already in \(pl.name)." : "Added \(t.title) to \(pl.name)."
+            announce(n == 0 ? "\(t.title) is already in \(pl.name)." : "Added \(t.title), by \(t.artist), to \(pl.name).")
+        case "likesong":
+            if let why = await IntentRunner.notReady() { said = why; break }
+            guard let t = IntentRunner.findSongs(q).first else { said = "Couldn’t find “\(q)” in your library"; break }
+            if app.library.isLiked(t) { said = "\(t.title) is already in your Liked Songs."; break }
+            app.library.toggleLike(t, ep: app.endpoint)
+            said = "Added \(t.title) to your Liked Songs."
+            announce("Liked \(t.title), by \(t.artist).")
         case "radio":
             guard let t = app.player.current else { said = "Nothing's playing right now."; break }
             app.player.startRadio(t)
@@ -431,7 +448,20 @@ enum URLActions {
         }
         if words.hasPrefix("sleep") { return ("sleep", "30") }
         if let r = words.range(of: "^add (this|it|this song) to (my |the )?", options: .regularExpression) {
-            return ("addto", String(words[r.upperBound...]).replacingOccurrences(of: " playlist$", with: "", options: .regularExpression))
+            let list = String(words[r.upperBound...]).replacingOccurrences(of: " playlist$", with: "", options: .regularExpression)
+            return ["liked songs", "likes", "liked", "favorites", "favourites"].contains(list) ? ("like", "") : ("addto", list)
+        }
+        // "add lucid dreams to my gym playlist" (a song by name, not the one that's on)
+        if let m = words.firstMatch(of: #/^(?:add|put|save) (.+) (?:to|in|on|into) (?:my |the )?(.+?)(?: playlist| play list)?$/#) {
+            let song = String(m.1), list = String(m.2)
+            let likes = ["liked songs", "likes", "liked", "favorites", "favourites"]
+            if likes.contains(list) { return ("likesong", song) }
+            if !["queue", "up next", "the queue"].contains(list), IntentRunner.findPlaylist(list) != nil {
+                return ("addsong", song + "\n" + list)
+            }
+        }
+        if let m = words.firstMatch(of: #/^(?:like|heart) (.+)$/#), !["this", "it", "this song", "that", "that song"].contains(String(m.1)) {
+            return ("likesong", String(m.1))
         }
         for p in ["queue up ", "queue ", "add ", "play next ", "up next ", "put next "] where words.hasPrefix(p) {
             let what = String(words.dropFirst(p.count))
