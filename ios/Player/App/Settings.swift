@@ -207,6 +207,7 @@ final class Settings: ObservableObject {
     @Published var splitGap: Double { didSet { d.set(splitGap, forKey: "splitGap") } }
     @Published var carModeAuto: Bool { didSet { d.set(carModeAuto, forKey: "carModeAuto") } }
     @Published var shareNowPlaying: Bool { didSet { d.set(shareNowPlaying, forKey: "shareNowPlaying") } }
+    @Published var rememberSearches: Bool { didSet { d.set(rememberSearches, forKey: "rememberSearches") } }
     @Published var friendRelay: String { didSet { d.set(friendRelay, forKey: "friendRelay") } }
     @Published var cloudSync: Bool { didSet { d.set(cloudSync, forKey: "cloudSync") } }
     /// the DJ's voice: the iPhone's own, or a realistic one from a service you have a key for
@@ -257,7 +258,7 @@ final class Settings: ObservableObject {
             "maxTempoChange": 6.0, "skipSilence": true, "gaplessAlbums": true, "voice": "off",
             "voiceDuck": 0.3, "leveling": true, "eqOn": false, "autoplay": true, "reportPlays": true,
             "cacheLimitGB": 2.0, "songCleanup": "everyTwo", "cleanOnClose": true, "ntfyAlerts": false, "beatPulse": true, "keyLock": false, "splitLayout": true, "splitSwap": false,
-            "splitGap": 0.0, "carModeAuto": true, "shareNowPlaying": false, "friendRelay": "https://ntfy.sh",
+            "splitGap": 0.0, "carModeAuto": true, "shareNowPlaying": false, "rememberSearches": true, "friendRelay": "https://ntfy.sh",
             "cloudSync": true, "voiceEngine": "system", "aiWriter": true, "writerModel": "openai/gpt-4o-mini",
             "cloudVoice": "ash", "elevenVoiceId": "21m00Tcm4TlvDq8ikWAM",
             "elevenModel": "eleven_multilingual_v2", "voiceDelivery": "radio",
@@ -292,6 +293,7 @@ final class Settings: ObservableObject {
         splitGap = d.double(forKey: "splitGap")
         carModeAuto = d.bool(forKey: "carModeAuto")
         shareNowPlaying = d.bool(forKey: "shareNowPlaying")
+        rememberSearches = d.bool(forKey: "rememberSearches")
         friendRelay = d.string(forKey: "friendRelay") ?? "https://ntfy.sh"
         cloudSync = d.bool(forKey: "cloudSync")
         voiceEngine = VoiceEngine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system

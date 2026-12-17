@@ -550,10 +550,19 @@ struct SearchView: View {
     @EnvironmentObject var player: PlayerController
     @State private var query = ""
     @State private var results = LibraryStore.SearchResults()
+    @ObservedObject private var recents = RecentSearches.shared
+
+    /// your own playlists whose name matches
+    private var myPlaylists: [UserPlaylist] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return [] }
+        return Array(library.userPlaylists.filter { $0.name.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil }.prefix(8))
+    }
 
     var body: some View {
         List {
             if query.isEmpty {
+                RecentSearchesSection(query: $query)
                 Section {
                     ForEach(Array(library.genres.prefix(20).enumerated()), id: \.element.id) { i, g in
                         NavigationLink(value: Route.genre(g.name)) {
@@ -568,9 +577,26 @@ struct SearchView: View {
                         .id(i)
                     }
                 } header: { Text("Browse genres") }
-            } else if results.isEmpty {
+            } else if results.isEmpty && myPlaylists.isEmpty {
                 Text("No results for “\(query)”").foregroundStyle(Theme.text2).listRowBackground(Theme.bg)
             } else {
+                if !myPlaylists.isEmpty {
+                    Section("Your playlists") {
+                        ForEach(myPlaylists) { p in
+                            NavigationLink(value: Route.userPlaylist(p.id)) {
+                                HStack(spacing: 12) {
+                                    PlaylistCover(playlist: p, size: 44).frame(width: 44, height: 44)
+                                    VStack(alignment: .leading) {
+                                        Text(p.name).lineLimit(1)
+                                        Text("\(p.trackIds.count) songs").font(.caption).foregroundStyle(Theme.text2)
+                                    }
+                                }
+                            }
+                            .simultaneousGesture(TapGesture().onEnded { remember(.playlist, p.id) })
+                            .listRowBackground(Theme.bg)
+                        }
+                    }
+                }
                 if !results.artists.isEmpty {
                     Section("Artists") {
                         ForEach(results.artists) { a in
@@ -580,6 +606,7 @@ struct SearchView: View {
                                     Text(a.title)
                                 }
                             }
+                            .simultaneousGesture(TapGesture().onEnded { remember(.artist, a.id) })
                             .listRowBackground(Theme.bg)
                         }
                     }
@@ -596,6 +623,7 @@ struct SearchView: View {
                                     }
                                 }
                             }
+                            .simultaneousGesture(TapGesture().onEnded { remember(.album, a.id) })
                             .listRowBackground(Theme.bg)
                         }
                     }
@@ -603,7 +631,10 @@ struct SearchView: View {
                 if !results.tracks.isEmpty {
                     Section("Songs") {
                         ForEach(Array(results.tracks.enumerated()), id: \.element.id) { i, t in
-                            Button { player.play(results.tracks, start: i, from: "Search") } label: { TrackRow(track: t) }
+                            Button {
+                                remember(.song, t.id)
+                                player.play(results.tracks, start: i, from: "Search")
+                            } label: { TrackRow(track: t) }
                                 .buttonStyle(.plain)
                                 .trackSwipes(t)
                                 .listRowBackground(Theme.bg)
@@ -619,7 +650,14 @@ struct SearchView: View {
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Artists, albums, songs")
         .autocorrectionDisabled()
         .onChange(of: query) { q in results = library.search(q) }
+        .onSubmit(of: .search) { recents.add(.query, query) }
+        .onAppear { recents.refresh() }
         .libraryDestinations()
+    }
+
+    /// something opened from the results: remember it, and the words that found it
+    private func remember(_ kind: RecentSearches.Kind, _ id: String) {
+        recents.add(kind, id)
     }
 }
 

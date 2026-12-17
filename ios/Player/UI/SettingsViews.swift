@@ -588,6 +588,13 @@ struct StorageSettingsPage: View {
     var body: some View {
         Page(title: "Storage") {
             Section {
+                Toggle("Remember what I search", isOn: $settings.rememberSearches)
+                Button("Clear recent searches", role: .destructive) { RecentSearches.shared.clear() }
+            } footer: {
+                Text("Recent searches show at the top of Search. Swipe one away to remove just that one.")
+            }
+            .listRowBackground(Theme.card)
+            Section {
                 LabeledContent("Downloads", value: ByteCountFormatter.string(fromByteCount: downloads.bytes, countStyle: .file))
                 LabeledContent("Played songs", value: ByteCountFormatter.string(fromByteCount: cacheSize, countStyle: .file))
                 Picker("Delete played songs", selection: $settings.songCleanup) {

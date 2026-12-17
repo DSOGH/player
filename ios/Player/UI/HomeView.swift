@@ -18,6 +18,9 @@ enum Route: Hashable {
     case replay
     case downloads
     case shared(PlaylistWire)
+    /// "me" or a friend's id
+    case profile(String)
+    case feed
 }
 
 extension View {
@@ -38,6 +41,8 @@ extension View {
             case .genres: GenresView()
             case .userPlaylist(let id): UserPlaylistView(id: id)
             case .friends: FriendsView()
+            case .profile(let who): ProfilePageView(who: who)
+            case .feed: PostsFeedView()
             case .chat(let id): ChatView(friendId: id)
             case .replay: ReplayView()
             case .downloads: DownloadsView()

@@ -16,6 +16,9 @@ final class FriendsService: ObservableObject {
     @Published var viewing: String? { didSet { if let v = viewing { markRead(v) }; restartPolling() } }
     /// friends' public playlists, by friend id
     @Published private(set) var pubs: [String: [PlaylistWire]] = [:]
+    /// friends' posts, by friend id (newest first), and your own
+    @Published private(set) var posts: [String: [ProfilePost]] = [:]
+    @Published private(set) var myPosts: [ProfilePost] = []
     /// your public playlists, as friends should get them (set by the profile store)
     var publicLists: (() -> [PlaylistWire])?
 
@@ -57,6 +60,8 @@ final class FriendsService: ObservableObject {
     private func stateURL(_ id: String) -> URL { FileManager.appSupport.appendingPathComponent("friends-\(id).json") }
     private func chatsURL(_ id: String) -> URL { FileManager.appSupport.appendingPathComponent("chats-\(id).json") }
     private func pubsURL(_ id: String) -> URL { FileManager.appSupport.appendingPathComponent("friendpubs-\(id).json") }
+    private func postsURL(_ id: String) -> URL { FileManager.appSupport.appendingPathComponent("friendposts-\(id).json") }
+    private func myPostsURL(_ id: String) -> URL { FileManager.appSupport.appendingPathComponent("myposts-\(id).json") }
 
     func load(profileId id: String) {
         unload()
@@ -68,6 +73,8 @@ final class FriendsService: ObservableObject {
         removed = st.removed
         chats = (try? Data(contentsOf: chatsURL(id))).flatMap { try? JSONDecoder().decode([String: [ChatMessage]].self, from: $0) } ?? [:]
         pubs = (try? Data(contentsOf: pubsURL(id))).flatMap { try? JSONDecoder().decode([String: [PlaylistWire]].self, from: $0) } ?? [:]
+        posts = (try? Data(contentsOf: postsURL(id))).flatMap { try? JSONDecoder().decode([String: [ProfilePost]].self, from: $0) } ?? [:]
+        myPosts = (try? Data(contentsOf: myPostsURL(id))).flatMap { try? JSONDecoder().decode([ProfilePost].self, from: $0) } ?? []
         rebuildKeys()
         sig = friendsSig()
         restartPolling()
@@ -87,6 +94,8 @@ final class FriendsService: ObservableObject {
         removed = [:]
         chats = [:]
         pubs = [:]
+        posts = [:]
+        myPosts = []
         keys = [:]
         selfKids = []
     }
@@ -95,6 +104,14 @@ final class FriendsService: ObservableObject {
         try? FileManager.default.removeItem(at: stateURL(id))
         try? FileManager.default.removeItem(at: chatsURL(id))
         try? FileManager.default.removeItem(at: pubsURL(id))
+        try? FileManager.default.removeItem(at: postsURL(id))
+        try? FileManager.default.removeItem(at: myPostsURL(id))
+    }
+
+    private func persistPosts() {
+        guard let id = profileId else { return }
+        if let d = try? JSONEncoder().encode(posts) { try? d.write(to: postsURL(id), options: .atomic) }
+        if let d = try? JSONEncoder().encode(myPosts) { try? d.write(to: myPostsURL(id), options: .atomic) }
     }
 
     private func persistPubs() {
@@ -208,7 +225,106 @@ final class FriendsService: ObservableObject {
 
     /// your name and picture, as friends receive them
     private func profileBody() -> JSONDict {
-        ["type": "profile", "name": me?.name ?? "Friend", "photo": myPhoto ?? ""]
+        var b: JSONDict = ["type": "profile", "name": me?.name ?? "Friend", "photo": myPhoto ?? "", "bio": me?.bio ?? ""]
+        if let s = me?.song, let d = JSONTools.dict(s) { b["psong"] = d }
+        return b
+    }
+
+    // MARK: - your profile and posts
+
+    /// your bio and profile song (friends get them with your profile)
+    func setBio(_ bio: String, song: SharedSong?) {
+        guard var m = me else { return }
+        let b = String(bio.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160))
+        guard m.bio ?? "" != b || m.song != song else { return }
+        m.bio = b.isEmpty ? nil : b
+        m.song = song
+        me = m
+        persist()
+        broadcastProfile()
+    }
+
+    /// posts it: the photo goes up encrypted, then every friend gets the post. nil when it worked, else why not
+    func publishPost(text: String, photo: UIImage?, song: SharedSong?, clip: Double) async -> String? {
+        guard me != nil else { return "Turn on friends first." }
+        var p = ProfilePost(id: Codec.b64u(Codec.randomBytes(9)), at: Date().timeIntervalSince1970 * 1000)
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        p.text = t.isEmpty ? nil : String(t.prefix(500))
+        p.song = song
+        p.clip = song == nil ? nil : clip
+        if let photo {
+            guard let prep = PostPhotos.prepare(photo) else { return "Couldn't read that photo." }
+            PostPhotos.save(prep.full, for: p.id)
+            p.thumb = prep.thumb
+            p.ratio = prep.ratio
+            if !list.isEmpty {
+                if let up = await uploadPhoto(prep.full) {
+                    p.pu = up.url
+                    p.pk = up.key
+                } else if p.thumb == nil {
+                    PostPhotos.delete(p.id)
+                    return "Couldn't send the photo (\(lastUploadProblem ?? "no connection?")). Try again in a bit."
+                }
+            }
+        }
+        guard p.text != nil || p.song != nil || photo != nil else { return "Add a photo, a song or some words." }
+        myPosts.insert(p, at: 0)
+        if myPosts.count > 60 {
+            for old in myPosts[60...] { PostPhotos.delete(old.id) }
+            myPosts = Array(myPosts.prefix(60))
+        }
+        persistPosts()
+        sendPost(p)
+        return nil
+    }
+
+    func deletePost(_ id: String) {
+        myPosts.removeAll { $0.id == id }
+        PostPhotos.delete(id)
+        persistPosts()
+        let body: JSONDict = ["type": "unpost", "mid": "unpost-\(id)", "i": id, "text": "Deleted a post"]
+        for f in list { Task { await send(f, body, store: false) } }
+    }
+
+    private func sendPost(_ p: ProfilePost, to only: Friend? = nil) {
+        guard let d = JSONTools.dict(p) else { return }
+        var line = "📸 New post"
+        if let t = p.text { line += ": \(t.prefix(80))" }
+        if let s = p.song { line += " ♫ \(s.title) · \(s.artist)" }
+        let body: JSONDict = ["type": "post", "mid": "post-\(p.id)", "post": d, "text": line + " (open it in the Player app)"]
+        for f in only.map({ [$0] }) ?? list { Task { await send(f, body, store: false) } }
+    }
+
+    private(set) var lastUploadProblem: String?
+
+    /// the photo, encrypted, as a relay attachment (the relay keeps it a few hours; friends save it when it arrives)
+    private func uploadPhoto(_ jpeg: Data) async -> (url: String, key: String)? {
+        guard let sealed = PostPhotos.seal(jpeg),
+              let url = URL(string: "\(relay)/plyr_f_\(Codec.b64u(Codec.randomBytes(12)))") else { return nil }
+        var r = URLRequest(url: url, timeoutInterval: 60)
+        r.httpMethod = "PUT"
+        r.httpBody = sealed.box
+        r.setValue("p.bin", forHTTPHeaderField: "Filename")
+        r.setValue("no", forHTTPHeaderField: "X-Cache")
+        guard let res = try? await URLSession.shared.data(for: r) else { lastUploadProblem = "no connection?"; return nil }
+        let code = (res.1 as? HTTPURLResponse)?.statusCode ?? 0
+        guard code < 300, let j = JSONTools.parse(res.0), let att = j.dict("attachment"), let u = att.string("url") else {
+            lastUploadProblem = code == 429 ? "the free relay's daily limit is used up" : code == 413 ? "the photo is too big for the relay" : "the relay said \(code)"
+            return nil
+        }
+        lastUploadProblem = nil
+        return (u, sealed.key)
+    }
+
+    /// a friend's post photo: from the phone if it's here, else fetched (and kept)
+    func postPhoto(_ p: ProfilePost) async -> UIImage? {
+        if let img = PostPhotos.image(p.id) { return img }
+        guard let u = p.pu.flatMap(URL.init(string:)), let k = p.pk,
+              let res = try? await URLSession.shared.data(from: u),
+              ((res.1 as? HTTPURLResponse)?.statusCode ?? 0) < 300,
+              let jpeg = PostPhotos.open(res.0, key: k), let img = UIImage(data: jpeg) else { return nil }
+        PostPhotos.save(jpeg, for: p.id)
+        return img
     }
 
     private func broadcastProfile() {
@@ -230,7 +346,22 @@ final class FriendsService: ObservableObject {
         guard let id = profileId else { return }
         let last = UserDefaults.standard.double(forKey: "profileSentAt-\(id)")
         guard Date().timeIntervalSince1970 - last > 20 * 3600 else { return }
-        if myPhoto != nil { broadcastProfile() }
+        if myPhoto != nil || me?.bio != nil || me?.song != nil { broadcastProfile() }
+        // your posts from the last few days, for friends who were away (photos go up again: the relay forgets them)
+        let recent = myPosts.filter { Date().timeIntervalSince1970 * 1000 - $0.at < 3 * 86400 * 1000 }.prefix(4)
+        if !recent.isEmpty, !list.isEmpty {
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "profileSentAt-\(id)")
+            Task {
+                for var p in recent {
+                    if p.pu != nil, let img = PostPhotos.image(p.id), let jpeg = img.jpegData(compressionQuality: 0.78),
+                       let up = await uploadPhoto(jpeg) {
+                        p.pu = up.url
+                        p.pk = up.key
+                    }
+                    sendPost(p)
+                }
+            }
+        }
         // public playlists too, for friends who were away longer than the relay keeps things
         let lists = publicLists?() ?? []
         if !lists.isEmpty {
@@ -492,13 +623,25 @@ final class FriendsService: ObservableObject {
             add(s, to: f.id)
         }
         let type = msg.string("type") ?? ""
-        let topic = ["np", "profile", "pub", "unpub"].contains(type) ? Self.npTopic(f.id) : Self.topic(f.id)
+        let topic = ["np", "profile", "pub", "unpub", "post", "unpost"].contains(type) ? Self.npTopic(f.id) : Self.topic(f.id)
         let ok: Bool
         var env = seal(msg, kid: f.kid)
         // the relay takes up to 4 KB per message: a picture that doesn't fit stays home
         if let e = env, e.utf8.count > 4000, msg["photo"] != nil {
             msg["photo"] = nil
             env = seal(msg, kid: f.kid)
+        }
+        // a post's tiny preview picture goes first, then its words are shortened
+        if let e = env, e.utf8.count > 4000, var p = msg["post"] as? JSONDict {
+            p["thumb"] = nil
+            msg["post"] = p
+            env = seal(msg, kid: f.kid)
+            if let e2 = env, e2.utf8.count > 4000, let t = p["text"] as? String {
+                p["text"] = String(t.prefix(140))
+                msg["post"] = p
+                msg["text"] = "📸 New post (open it in the Player app)"
+                env = seal(msg, kid: f.kid)
+            }
         }
         if let env { ok = await post(topic, env, cache: true) } else { ok = false }
         if ok, ["text", "song", "hello", "playlist"].contains(type) { ring(f, type: type, from: msg.string("from") ?? m.id) }
@@ -701,7 +844,8 @@ final class FriendsService: ObservableObject {
                 removed[from] = nil
                 save()
                 Notifier.shared.friendAdded(name, id: from)
-                if myPhoto != nil { let body = profileBody(); Task { await send(nf, body, store: false) } }
+                if myPhoto != nil || me?.bio != nil || me?.song != nil { let body = profileBody(); Task { await send(nf, body, store: false) } }
+                for p in myPosts.prefix(3) { sendPost(p, to: nf) }
                 for w in publicLists?() ?? [] { publish(w, to: nf) }
             }
             return
@@ -720,7 +864,29 @@ final class FriendsService: ObservableObject {
                 // "" = they removed their picture
                 if ph.isEmpty { list[i].photo = nil } else if ph.count < 6000, Data(base64Encoded: ph) != nil { list[i].photo = ph }
             }
+            if let b = msg["bio"] as? String { list[i].bio = b.isEmpty ? nil : String(b.prefix(160)) }
+            if msg["psong"] != nil || msg["bio"] != nil { list[i].song = JSONTools.decode(SharedSong.self, msg["psong"]) }
             save()
+        case "post":
+            guard let p = JSONTools.decode(ProfilePost.self, msg["post"]) else { return }
+            var l = posts[from] ?? []
+            if let k = l.firstIndex(where: { $0.id == p.id }) {
+                l[k] = p
+            } else {
+                l.append(p)
+                if Date().timeIntervalSince1970 * 1000 - p.at < 86400 * 1000 { Notifier.shared.newPost(list[i], p) }
+            }
+            l.sort { $0.at > $1.at }
+            posts[from] = Array(l.prefix(40))
+            for old in l.dropFirst(40) { PostPhotos.delete(old.id) }
+            persistPosts()
+            // keep the photo now: the relay only holds it a few hours
+            if p.pu != nil { Task { _ = await postPhoto(p) } }
+        case "unpost":
+            guard let id = msg.string("i") else { return }
+            posts[from]?.removeAll { $0.id == id }
+            PostPhotos.delete(id)
+            persistPosts()
         case "pub":
             guard var w = JSONTools.decode(PlaylistWire.self, msg["pl"]) else { return }
             w.o = nil

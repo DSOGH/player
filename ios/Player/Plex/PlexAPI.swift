@@ -303,6 +303,17 @@ enum PlexAPI {
         ])
     }
 
+    /// a short part of a song (a post's sound clip), starting at `offset` seconds
+    static func clipURL(_ ep: PlexEndpoint, key: String, offset: Double) -> URL {
+        url(ep, "/music/:/transcode/universal/start.mp3", [
+            "path": "/library/metadata/\(key)", "mediaIndex": "0", "partIndex": "0", "protocol": "http",
+            "directPlay": "0", "directStream": "0", "hasMDE": "1", "offset": "\(Int(max(0, offset)))",
+            "musicBitrate": "192", "audioBitrate": "192",
+            "session": "\(clientId)-clip-\(key)-\(Int(offset))",
+            "X-Plex-Client-Identifier": clientId, "X-Plex-Product": product, "X-Plex-Platform": "iOS",
+        ])
+    }
+
     // MARK: play reporting, loves
 
     static func timeline(_ ep: PlexEndpoint, track: Track, state: String, time: Double) async {

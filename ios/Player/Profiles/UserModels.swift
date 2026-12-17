@@ -103,6 +103,8 @@ struct Play: Codable, Hashable {
 struct FriendMe: Codable, Hashable {
     var id: String
     var name: String?
+    var bio: String?
+    var song: SharedSong?      // your profile song (song.at = where its clip starts)
     var since: Double?
     var last: String?
     var selfKey: String?
@@ -127,6 +129,8 @@ struct Friend: Codable, Identifiable, Hashable {
     var unread: Int?
     var np: NowPlayingStatus?
     var npAt: Double?
+    var bio: String?
+    var song: SharedSong?
     /// their profile photo (small JPEG, base64), sent with their name
     var photo: String?
 

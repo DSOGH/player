@@ -79,6 +79,14 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         post(id: "np-\(f.id)", title: "\(f.shownName) is listening", body: "\(title) · \(artist)", thread: "np", info: ["friend": f.id])
     }
 
+    /// a friend posted (only while Player isn't open)
+    func newPost(_ f: Friend, _ p: ProfilePost) {
+        guard Settings.shared.notifyFriends, UIApplication.shared.applicationState != .active else { return }
+        var body = p.text ?? (p.hasPhoto ? "Posted a photo" : "New post")
+        if let s = p.song { body += " ♫ \(s.title) · \(s.artist)" }
+        post(id: "post-\(p.id)", title: "\(f.shownName) posted", body: body, thread: "posts", info: ["friend": f.id, "post": p.id])
+    }
+
     func setBadge(_ n: Int) {
         if #available(iOS 17.0, *) {
             UNUserNotificationCenter.current().setBadgeCount(n)

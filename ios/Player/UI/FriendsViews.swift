@@ -395,6 +395,29 @@ struct FriendsView: View {
                     Text(message).font(.footnote).foregroundStyle(Theme.text2).listRowBackground(Color.clear)
                 }
                 Section {
+                    NavigationLink(value: Route.profile("me")) {
+                        HStack(spacing: 12) {
+                            if let p = profiles.active { ProfileAvatar(profile: p, size: 46) }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Your profile").font(.body.weight(.semibold))
+                                Text(friends.me?.bio ?? "Add a bio, a profile song and posts")
+                                    .font(.caption).foregroundStyle(Theme.text2).lineLimit(1)
+                            }
+                        }
+                    }
+                    .listRowBackground(Theme.card)
+                    NavigationLink(value: Route.feed) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "photo.stack.fill").font(.title3).foregroundStyle(Theme.accent).frame(width: 46)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Posts").font(.body.weight(.semibold))
+                                Text(feedLine).font(.caption).foregroundStyle(Theme.text2).lineLimit(1)
+                            }
+                        }
+                    }
+                    .listRowBackground(Theme.card)
+                }
+                Section {
                     if friends.list.isEmpty {
                         Text("No friends yet. Show them your code, or AirDrop it from “Show my code”.")
                             .foregroundStyle(Theme.text2).listRowBackground(Color.clear)
@@ -470,6 +493,13 @@ struct FriendsView: View {
                 Text("\(u)").font(.caption.bold()).padding(.horizontal, 7).padding(.vertical, 3).background(Theme.accent, in: Capsule())
             }
         }
+    }
+
+    /// what's new in Posts
+    private var feedLine: String {
+        let day = Date().timeIntervalSince1970 * 1000 - 86400 * 1000
+        let fresh = friends.posts.filter { id, _ in friends.list.contains { $0.id == id } }.values.joined().filter { $0.at > day }.count
+        return fresh > 0 ? "\(fresh) new from friends today" : "Photos and songs from you and your friends"
     }
 
     private func preview(_ m: ChatMessage) -> String {
@@ -612,6 +642,7 @@ struct ChatView: View {
     @EnvironmentObject var profiles: ProfileStore
     @State private var draft = ""
     @State private var renaming = false
+    @State private var showProfile = false
     @State private var nick = ""
 
     private var friend: Friend? { friends.list.first { $0.id == friendId } }
@@ -642,9 +673,20 @@ struct ChatView: View {
         .background(Theme.bg)
         .navigationTitle(friend?.shownName ?? "Chat")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $showProfile) { ProfilePageView(who: friendId) }
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Button { showProfile = true } label: {
+                    HStack(spacing: 8) {
+                        if let f = friend { FriendAvatar(friend: f, size: 28) }
+                        Text(friend?.shownName ?? "Chat").font(.headline).foregroundStyle(.white)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
+                    Button("View profile") { showProfile = true }
                     Button("Nickname") { nick = friend?.nick ?? ""; renaming = true }
                     Button("Remove friend", role: .destructive) { friends.remove(friendId) }
                 } label: { Image(systemName: "ellipsis.circle") }
