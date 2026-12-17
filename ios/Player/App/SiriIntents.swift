@@ -14,6 +14,7 @@ struct AddSongToQueueIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        IntentLog.add("AddSongToQueueIntent started")
         if let why = await IntentRunner.notReady() { return .result(dialog: "\(why)") }
         guard let t = IntentRunner.findSongs(song).first else {
             return .result(dialog: "I couldn't find “\(song)” in your library.")
@@ -34,6 +35,7 @@ struct PlaySongIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        IntentLog.add("PlaySongIntent started")
         if let why = await IntentRunner.notReady() { return .result(dialog: "\(why)") }
         let p = AppModel.shared.player
         if let a = IntentRunner.findArtist(what) {
@@ -62,6 +64,7 @@ struct PlayPlaylistIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        IntentLog.add("PlayPlaylistIntent started")
         if let why = await IntentRunner.notReady() { return .result(dialog: "\(why)") }
         let lib = AppModel.shared.library
         guard let pl = lib.userPlaylist(playlist.id), !lib.tracks(in: pl).isEmpty else {
@@ -86,6 +89,7 @@ struct AddPlayingToPlaylistIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        IntentLog.add("AddPlayingToPlaylistIntent started")
         let app = AppModel.shared
         guard let t = app.player.current else { return .result(dialog: "Nothing's playing right now.") }
         guard app.library.userPlaylist(playlist.id) != nil else { return .result(dialog: "I couldn't find that playlist.") }
@@ -99,6 +103,7 @@ struct LikePlayingIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        IntentLog.add("LikePlayingIntent started")
         let app = AppModel.shared
         guard let t = app.player.current else { return .result(dialog: "Nothing's playing right now.") }
         if app.library.isLiked(t) { return .result(dialog: "\(t.title) is already in your Liked Songs.") }
@@ -112,6 +117,7 @@ struct WhatsPlayingIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        IntentLog.add("WhatsPlayingIntent started")
         let p = AppModel.shared.player
         guard let t = p.current else { return .result(dialog: "Nothing's playing right now.") }
         var s = "\(t.title) by \(t.artist)."
@@ -125,6 +131,7 @@ struct StartDJIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        IntentLog.add("StartDJIntent started")
         if let why = await IntentRunner.notReady() { return .result(dialog: "\(why)") }
         let said = await IntentRunner.startDJ()
         return .result(dialog: "\(said)")
@@ -136,6 +143,7 @@ struct PlayLikedIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        IntentLog.add("PlayLikedIntent started")
         let said = await IntentRunner.quickPlay(.liked, playlistId: nil)
         return .result(dialog: "\(said)")
     }

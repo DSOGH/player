@@ -18,6 +18,7 @@ enum IntentRunner {
 
     /// why nothing can play yet, or nil when it can
     static func notReady() async -> String? {
+        IntentLog.add("checking: signed in \(app.account?.server != nil), songs \(app.library.tracks.count), profile \(app.profiles.active?.name ?? "none")")
         if app.account?.server == nil { return "Open Player and sign in to Plex first." }
         if await ready() { return nil }
         if app.profiles.active == nil, !app.profiles.profiles.isEmpty { return "Open Player and pick your profile first." }
@@ -26,6 +27,7 @@ enum IntentRunner {
 
     /// waits a moment for music to actually start, and says so
     static func started(_ what: String) async -> String {
+        defer { IntentLog.add("playing: \(app.player.isPlaying), song: \(app.player.current?.title ?? "none")") }
         for _ in 0..<40 {
             if app.player.isPlaying { return what }
             try? await Task.sleep(nanoseconds: 200_000_000)

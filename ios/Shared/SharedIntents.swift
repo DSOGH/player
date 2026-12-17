@@ -67,10 +67,12 @@ struct TogglePlayIntent: AudioPlaybackIntent {
     #endif
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        IntentLog.add("TogglePlayIntent started")
         #if WIDGET
         return .result(dialog: "Open Player to do that.")
         #else
         let said = await IntentRunner.togglePlay()
+        IntentLog.add("→ \(said)")
         return .result(dialog: "\(said)")
         #endif
     }
@@ -86,10 +88,12 @@ struct NextSongIntent: AudioPlaybackIntent {
     #endif
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        IntentLog.add("NextSongIntent started")
         #if WIDGET
         return .result(dialog: "Open Player to do that.")
         #else
         let said = await IntentRunner.next()
+        IntentLog.add("→ \(said)")
         return .result(dialog: "\(said)")
         #endif
     }
@@ -104,10 +108,12 @@ struct PreviousSongIntent: AudioPlaybackIntent {
     #endif
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        IntentLog.add("PreviousSongIntent started")
         #if WIDGET
         return .result(dialog: "Open Player to do that.")
         #else
         let said = await IntentRunner.previous()
+        IntentLog.add("→ \(said)")
         return .result(dialog: "\(said)")
         #endif
     }
@@ -136,10 +142,12 @@ struct QuickPlayIntent: AudioPlaybackIntent {
     #endif
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        IntentLog.add("QuickPlayIntent started")
         #if WIDGET
         return .result(dialog: "Open Player to do that.")
         #else
         let said = await IntentRunner.quickPlay(kind, playlistId: playlist?.id)
+        IntentLog.add("→ \(said)")
         return .result(dialog: "\(said)")
         #endif
     }

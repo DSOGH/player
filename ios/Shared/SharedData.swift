@@ -75,3 +75,30 @@ struct WidgetSnapshot: Codable {
     var topArtistPlays = 0
     var signedIn = false
 }
+
+/// A short record of what Siri, Shortcuts and the widgets asked for and where it ran, shown on the Siri page
+enum IntentLog {
+    #if WIDGET
+    static let place = "widget"
+    #else
+    static let place = "app"
+    #endif
+
+    private static var url: URL? { SharedBox.file("intents.log") }
+
+    static func add(_ what: String) {
+        let f = DateFormatter()
+        f.dateFormat = "MMM d HH:mm:ss"
+        let line = "\(f.string(from: Date())) · \(place) · \(what)"
+        var lines = read()
+        lines.append(line)
+        let text = lines.suffix(30).joined(separator: "\n")
+        if let url { try? text.write(to: url, atomically: true, encoding: .utf8) }
+        UserDefaults.standard.set(text, forKey: "intentLog-\(place)")
+    }
+
+    static func read() -> [String] {
+        if let url, let s = try? String(contentsOf: url, encoding: .utf8) { return s.split(separator: "\n").map(String.init) }
+        return (UserDefaults.standard.string(forKey: "intentLog-\(place)") ?? "").split(separator: "\n").map(String.init)
+    }
+}

@@ -729,8 +729,25 @@ struct SiriSettingsPage: View {
                 LabeledContent("Installed as", value: Bundle.main.bundleIdentifier ?? "?")
                     .textSelection(.enabled)
                 LabeledContent("Widget sharing", value: SharedBox.available ? "Working" : "Off")
+                LabeledContent("Version", value: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "?")
             } header: {
                 Text("Details")
+            }
+            .listRowBackground(Theme.card)
+
+            Section {
+                let log = IntentLog.read().suffix(15).reversed()
+                if log.isEmpty {
+                    Text("Nothing yet. Ask Siri something, then come back here.").foregroundStyle(Theme.text2)
+                } else {
+                    ForEach(Array(log.enumerated()), id: \.offset) { _, line in
+                        Text(line).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                }
+            } header: {
+                Text("What Siri asked (newest first)")
+            } footer: {
+                Text("Take a screenshot of this after trying Siri, so the problem can be found.")
             }
             .listRowBackground(Theme.card)
 
