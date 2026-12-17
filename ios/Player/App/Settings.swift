@@ -208,10 +208,10 @@ final class Settings: ObservableObject {
     @Published var carModeAuto: Bool { didSet { d.set(carModeAuto, forKey: "carModeAuto") } }
     @Published var shareNowPlaying: Bool { didSet { d.set(shareNowPlaying, forKey: "shareNowPlaying") } }
     @Published var rememberSearches: Bool { didSet { d.set(rememberSearches, forKey: "rememberSearches") } }
-    @Published var widgetLook: String { didSet { d.set(widgetLook, forKey: "widgetLook"); WidgetBridge.shared.schedule(force: true) } }
-    @Published var widgetButtons: Bool { didSet { d.set(widgetButtons, forKey: "widgetButtons"); WidgetBridge.shared.schedule(force: true) } }
-    @Published var widgetNext: Bool { didSet { d.set(widgetNext, forKey: "widgetNext"); WidgetBridge.shared.schedule(force: true) } }
-    @Published var widgetQuick: [String] { didSet { d.set(widgetQuick, forKey: "widgetQuick"); WidgetBridge.shared.schedule(force: true) } }
+    @Published var widgetLook: String { didSet { d.set(widgetLook, forKey: "widgetLook"); Task { @MainActor in WidgetBridge.shared.schedule(force: true) } } }
+    @Published var widgetButtons: Bool { didSet { d.set(widgetButtons, forKey: "widgetButtons"); Task { @MainActor in WidgetBridge.shared.schedule(force: true) } } }
+    @Published var widgetNext: Bool { didSet { d.set(widgetNext, forKey: "widgetNext"); Task { @MainActor in WidgetBridge.shared.schedule(force: true) } } }
+    @Published var widgetQuick: [String] { didSet { d.set(widgetQuick, forKey: "widgetQuick"); Task { @MainActor in WidgetBridge.shared.schedule(force: true) } } }
     @Published var friendRelay: String { didSet { d.set(friendRelay, forKey: "friendRelay") } }
     @Published var cloudSync: Bool { didSet { d.set(cloudSync, forKey: "cloudSync") } }
     /// the DJ's voice: the iPhone's own, or a realistic one from a service you have a key for
