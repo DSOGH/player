@@ -171,6 +171,8 @@ struct ProfileEditor: View {
     @State private var newPhoto: UIImage?
     @State private var photoChanged = false
     @State private var loadingPhoto = false
+    /// the picture being framed (zoom / move / turn) before it becomes the photo
+    @State private var cropping: CropSource?
 
     private var shownPhoto: UIImage? {
         if photoChanged { return newPhoto }
@@ -189,7 +191,12 @@ struct ProfileEditor: View {
                                 Label(shownPhoto == nil ? "Add photo" : "Change photo", systemImage: "camera.fill")
                                     .font(.subheadline.weight(.semibold))
                             }
-                            if shownPhoto != nil {
+                            if let img = shownPhoto {
+                                Button {
+                                    cropping = CropSource(image: img)
+                                } label: {
+                                    Label("Adjust", systemImage: "crop").font(.subheadline.weight(.semibold))
+                                }
                                 Button("Remove", role: .destructive) {
                                     newPhoto = nil
                                     photoChanged = true
@@ -243,6 +250,14 @@ struct ProfileEditor: View {
                         .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || (usePin && profile?.hasPin != true && pin.count < 4))
                 }
             }
+            .fullScreenCover(item: $cropping) { src in
+                PhotoCropper(image: src.image) { out in
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
+                        newPhoto = out
+                        photoChanged = true
+                    }
+                }
+            }
             .confirmationDialog("Delete this profile on every device? Its likes, playlists and friends go too.", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("Delete everywhere", role: .destructive) {
                     if let p = profile { Task { await profiles.remove(p, everywhere: true); dismiss() } }
@@ -253,8 +268,8 @@ struct ProfileEditor: View {
                 loadingPhoto = true
                 Task {
                     if let d = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: d) {
-                        newPhoto = ProfilePhotos.square(img, side: 640)
-                        photoChanged = true
+                        // big photos are shrunk first so framing stays smooth
+                        cropping = CropSource(image: PhotoCropper.fit(img, max: 2000))
                     }
                     loadingPhoto = false
                     pick = nil
@@ -342,5 +357,170 @@ struct Shake: GeometryEffect {
     }
     func effectValue(size: CGSize) -> ProjectionTransform {
         ProjectionTransform(CGAffineTransform(translationX: 10 * sin(amount * .pi * 4), y: 0))
+    }
+}
+
+
+struct CropSource: Identifiable {
+    let id = UUID()
+    let image: UIImage
+}
+
+/// Frame a profile picture: pinch to zoom, drag to move, turn it a quarter at a time
+struct PhotoCropper: View {
+    let image: UIImage
+    let done: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var img: UIImage
+    @State private var zoom: CGFloat = 1
+    @State private var zoomBase: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var offsetBase: CGSize = .zero
+
+    init(image: UIImage, done: @escaping (UIImage) -> Void) {
+        self.image = image
+        self.done = done
+        _img = State(initialValue: image)
+    }
+
+    var body: some View {
+        GeometryReader { g in
+            let side = min(g.size.width - 40, g.size.height - 260)
+            let base = side / max(1, min(img.size.width, img.size.height))
+            let shown = CGSize(width: img.size.width * base * zoom, height: img.size.height * base * zoom)
+            VStack(spacing: 22) {
+                HStack {
+                    Button("Cancel") { dismiss() }
+                    Spacer()
+                    Text("Move and scale").font(.headline)
+                    Spacer()
+                    Button("Use") {
+                        done(render(side: side, base: base))
+                        dismiss()
+                    }
+                    .font(.headline)
+                }
+                .padding(.horizontal)
+                Spacer(minLength: 0)
+                ZStack {
+                    Image(uiImage: img)
+                        .resizable()
+                        .frame(width: shown.width, height: shown.height)
+                        .offset(offset)
+                    // everything outside the circle is dimmed
+                    Rectangle().fill(.black.opacity(0.6))
+                        .mask(
+                            ZStack {
+                                Rectangle()
+                                Circle().frame(width: side, height: side).blendMode(.destinationOut)
+                            }
+                            .compositingGroup()
+                        )
+                        .allowsHitTesting(false)
+                    Circle().stroke(.white.opacity(0.85), lineWidth: 2).frame(width: side, height: side).allowsHitTesting(false)
+                }
+                .frame(width: g.size.width, height: side + 120)
+                .clipped()
+                .contentShape(Rectangle())
+                .gesture(
+                    SimultaneousGesture(
+                        DragGesture()
+                            .onChanged { v in
+                                offset = clamped(CGSize(width: offsetBase.width + v.translation.width, height: offsetBase.height + v.translation.height),
+                                                 shown: shown, side: side)
+                            }
+                            .onEnded { _ in offsetBase = offset },
+                        MagnificationGesture()
+                            .onChanged { m in zoom = min(6, max(1, zoomBase * m)) }
+                            .onEnded { _ in
+                                zoomBase = zoom
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                    offset = clamped(offset, shown: CGSize(width: img.size.width * base * zoom, height: img.size.height * base * zoom), side: side)
+                                }
+                                offsetBase = offset
+                            }
+                    )
+                )
+                .onTapGesture(count: 2) {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                        zoom = zoom > 1.05 ? 1 : 2
+                        zoomBase = zoom
+                        offset = clamped(offset, shown: CGSize(width: img.size.width * base * zoom, height: img.size.height * base * zoom), side: side)
+                        offsetBase = offset
+                    }
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 30) {
+                    Button {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                            img = Self.turn(img)
+                            zoom = 1; zoomBase = 1; offset = .zero; offsetBase = .zero
+                        }
+                    } label: {
+                        Label("Turn", systemImage: "rotate.left").font(.subheadline.weight(.semibold))
+                    }
+                    HStack(spacing: 10) {
+                        Image(systemName: "minus.magnifyingglass")
+                        Slider(value: Binding(get: { zoom }, set: { z in
+                            zoom = z
+                            zoomBase = z
+                            offset = clamped(offset, shown: CGSize(width: img.size.width * base * z, height: img.size.height * base * z), side: side)
+                            offsetBase = offset
+                        }), in: 1...6)
+                        Image(systemName: "plus.magnifyingglass")
+                    }
+                    .foregroundStyle(Theme.text2)
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 24)
+            }
+            .padding(.top, 12)
+        }
+        .background(Color.black.ignoresSafeArea())
+        .foregroundStyle(.white)
+        .tint(Theme.accent)
+    }
+
+    /// the picture always covers the circle
+    private func clamped(_ o: CGSize, shown: CGSize, side: CGFloat) -> CGSize {
+        let mx = max(0, (shown.width - side) / 2), my = max(0, (shown.height - side) / 2)
+        return CGSize(width: min(mx, max(-mx, o.width)), height: min(my, max(-my, o.height)))
+    }
+
+    /// the framed square, 640 px
+    private func render(side: CGFloat, base: CGFloat) -> UIImage {
+        let scale = base * zoom                          // view points per image point
+        let cropSide = side / scale                      // in image points
+        let cx = img.size.width / 2 - offset.width / scale
+        let cy = img.size.height / 2 - offset.height / scale
+        let origin = CGPoint(x: cx - cropSide / 2, y: cy - cropSide / 2)
+        let out: CGFloat = 640
+        let k = out / cropSide
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: out, height: out), format: f).image { _ in
+            img.draw(in: CGRect(x: -origin.x * k, y: -origin.y * k, width: img.size.width * k, height: img.size.height * k))
+        }
+    }
+
+    static func turn(_ i: UIImage) -> UIImage {
+        let s = CGSize(width: i.size.height, height: i.size.width)
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = i.scale
+        return UIGraphicsImageRenderer(size: s, format: f).image { ctx in
+            ctx.cgContext.translateBy(x: 0, y: s.height)
+            ctx.cgContext.rotate(by: -.pi / 2)
+            i.draw(in: CGRect(origin: .zero, size: i.size))
+        }
+    }
+
+    static func fit(_ i: UIImage, max m: CGFloat) -> UIImage {
+        let big = max(i.size.width, i.size.height)
+        guard big > m else { return i }
+        let k = m / big
+        let s = CGSize(width: (i.size.width * k).rounded(), height: (i.size.height * k).rounded())
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = 1
+        return UIGraphicsImageRenderer(size: s, format: f).image { _ in i.draw(in: CGRect(origin: .zero, size: s)) }
     }
 }

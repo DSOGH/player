@@ -1,5 +1,6 @@
 import BackgroundTasks
 import Foundation
+import SwiftUI
 import UIKit
 import UserNotifications
 

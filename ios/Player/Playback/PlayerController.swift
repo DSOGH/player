@@ -71,6 +71,12 @@ final class PlayerController: ObservableObject {
         let e = m.elapsed
         return e < 0 ? -e : nil
     }
+    /// how far through the mix that's playing (0…1)
+    var mixProgress: Double? {
+        guard let m = activeMix else { return nil }
+        let e = m.elapsed
+        return e < 0 ? nil : min(1, e / max(0.1, m.plan.totalLength))
+    }
     /// seconds until the next transition starts
     var mixCountdown: Double? {
         guard let p = plan, mixing == nil else { return nil }
