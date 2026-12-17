@@ -106,6 +106,21 @@ struct WidgetSnapshot: Codable {
     var topArtist: String?
     var topArtistPlays = 0
     var signedIn = false
+
+    // set in Player › Settings › Widgets (optional: older snapshots don't have them)
+    var look: String?             // "artwork", "accent", "dark"
+    var showButtons: Bool?
+    var showNext: Bool?
+    var quick: [String]?          // four of "dj", "liked", "shuffle", "resume", "playlist:<id>"
+}
+
+/// What a widget tap does: opens Player with an action (works on every install, no App Intents needed)
+enum WidgetLinks {
+    static func action(_ what: String) -> URL { URL(string: "dsoghplayer://do/\(what)")! }
+    static let toggle = action("toggle")
+    static let next = action("next")
+    static let previous = action("previous")
+    static let nowPlaying = URL(string: "dsoghplayer://nowplaying")!
 }
 
 /// A short record of what Siri, Shortcuts and the widgets asked for and where it ran, shown on the Siri page

@@ -53,6 +53,11 @@ final class WidgetBridge {
         ui.getRed(&r, green: &g, blue: &b, alpha: &a)
         s.accent = [Double(r), Double(g), Double(b)]
 
+        let st = Settings.shared
+        s.look = st.widgetLook
+        s.showButtons = st.widgetButtons
+        s.showNext = st.widgetNext
+        s.quick = st.widgetQuick
         let key = [s.title, s.artist, s.playing ? "1" : "0", s.nextTitle, s.mix, s.profile].map { $0 ?? "" }.joined(separator: "|")
         guard force || key != lastKey else { return }
 

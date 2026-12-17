@@ -24,7 +24,9 @@ struct PlayerApp: App {
                 .onOpenURL { url in
                     // dsoghplayer://friend/<code>, or a website friend link
                     let s = url.absoluteString
-                    if url.scheme == "dsoghplayer", url.host == "nowplaying" {
+                    if URLActions.handle(url) {
+                        // a widget button or a Shortcut: done in the background of the app
+                    } else if url.scheme == "dsoghplayer", url.host == "nowplaying" {
                         // tapped the Now Playing widget
                         if app.player.current != nil { app.player.showNowPlaying = true }
                     } else if url.scheme == "dsoghplayer", url.host == "replay" {

@@ -1,4 +1,3 @@
-import AppIntents
 import SwiftUI
 import WidgetKit
 
@@ -13,16 +12,9 @@ struct PlayerWidgets: WidgetBundle {
 
 // MARK: - shared bits
 
-/// how a widget looks (picked when you edit the widget)
-enum WidgetLook: String, AppEnum {
+/// how a widget looks (picked in Player › Settings › Widgets)
+enum WidgetLook: String {
     case artwork, accent, dark
-
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Look"
-    static let caseDisplayRepresentations: [WidgetLook: DisplayRepresentation] = [
-        .artwork: "Album colors",
-        .accent: "Your highlight color",
-        .dark: "Dark",
-    ]
 }
 
 func widgetImage(_ name: String?) -> UIImage? {
@@ -114,64 +106,52 @@ struct SignInNote: View {
 
 // MARK: - Now Playing
 
-struct NowPlayingConfig: WidgetConfigurationIntent {
-    static let title: LocalizedStringResource = "Now Playing"
-    static let description = IntentDescription("What's playing, with play, pause and skip.")
-
-    @Parameter(title: "Look", default: .artwork)
-    var look: WidgetLook
-
-    @Parameter(title: "Show buttons", default: true)
-    var buttons: Bool
-
-    @Parameter(title: "Show the next mix", default: true)
-    var showNext: Bool
-}
-
-struct NowPlayingEntry: TimelineEntry {
+struct SnapEntry: TimelineEntry {
     let date: Date
     let snap: WidgetSnapshot
-    let config: NowPlayingConfig
 }
 
-struct NowPlayingProvider: AppIntentTimelineProvider {
-    func placeholder(in context: Context) -> NowPlayingEntry {
-        NowPlayingEntry(date: Date(), snap: .sample, config: NowPlayingConfig())
+/// the app asks for fresh ones whenever something changes
+struct SnapProvider: TimelineProvider {
+    func placeholder(in context: Context) -> SnapEntry { SnapEntry(date: Date(), snap: .sample) }
+    func getSnapshot(in context: Context, completion: @escaping (SnapEntry) -> Void) {
+        completion(SnapEntry(date: Date(), snap: .current(preview: context.isPreview)))
     }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<SnapEntry>) -> Void) {
+        let next = Date().addingTimeInterval(3600)
+        completion(Timeline(entries: [SnapEntry(date: Date(), snap: .current(preview: false))], policy: .after(next)))
+    }
+}
 
-    func snapshot(for configuration: NowPlayingConfig, in context: Context) async -> NowPlayingEntry {
-        NowPlayingEntry(date: Date(), snap: .current(preview: context.isPreview), config: configuration)
-    }
-
-    func timeline(for configuration: NowPlayingConfig, in context: Context) async -> Timeline<NowPlayingEntry> {
-        // the app asks for a fresh one whenever the song changes
-        Timeline(entries: [NowPlayingEntry(date: Date(), snap: .current(preview: false), config: configuration)], policy: .never)
-    }
+extension WidgetSnapshot {
+    var widgetLook: WidgetLook { look.flatMap(WidgetLook.init(rawValue:)) ?? .artwork }
 }
 
 struct NowPlayingWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: "NowPlaying", intent: NowPlayingConfig.self, provider: NowPlayingProvider()) { e in
+        StaticConfiguration(kind: "NowPlayingLinks", provider: SnapProvider()) { e in
             NowPlayingWidgetView(entry: e)
         }
         .configurationDisplayName("Now Playing")
-        .description("What's playing, the next mix, and play, pause and skip.")
+        .description("What's playing and the next mix. Change its look in Player › Settings › Widgets.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryRectangular, .accessoryCircular, .accessoryInline])
     }
 }
 
 struct NowPlayingWidgetView: View {
-    let entry: NowPlayingEntry
+    let entry: SnapEntry
     @Environment(\.widgetFamily) private var family
 
     private var s: WidgetSnapshot { entry.snap }
     private var art: UIImage? { widgetImage(s.art) }
+    private var buttons: Bool { s.showButtons ?? true }
+    private var showNext: Bool { s.showNext ?? true }
 
     var body: some View {
         content
-            .widgetURL(URL(string: "dsoghplayer://nowplaying"))
+            .widgetURL(family == .accessoryCircular ? WidgetLinks.toggle : WidgetLinks.nowPlaying)
             .containerBackground(for: .widget) {
-                if family.isAccessory { Color.clear } else { LookBackground(look: entry.config.look, snap: s, art: art) }
+                if family.isAccessory { Color.clear } else { LookBackground(look: s.widgetLook, snap: s, art: art) }
             }
     }
 
@@ -181,13 +161,10 @@ struct NowPlayingWidgetView: View {
         case .accessoryInline:
             Label(s.title.map { "\($0) · \(s.artist ?? "")" } ?? "Player", systemImage: s.playing ? "waveform" : "music.note")
         case .accessoryCircular:
-            Button(intent: TogglePlayIntent()) {
-                ZStack {
-                    AccessoryWidgetBackground()
-                    Image(systemName: s.playing ? "pause.fill" : "play.fill").font(.title3)
-                }
+            ZStack {
+                AccessoryWidgetBackground()
+                Image(systemName: s.playing ? "pause.fill" : "play.fill").font(.title3)
             }
-            .buttonStyle(.plain)
         case .accessoryRectangular:
             VStack(alignment: .leading, spacing: 1) {
                 Label(s.playing ? "Playing" : "Paused", systemImage: s.playing ? "waveform" : "pause.fill")
@@ -205,14 +182,13 @@ struct NowPlayingWidgetView: View {
         }
     }
 
-    private var empty: Bool { s.title == nil }
-
     private var small: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top) {
                 ArtSquare(image: art, corner: 12).frame(width: 58, height: 58)
                 Spacer(minLength: 0)
-                if entry.config.buttons { playButton(size: 34) }
+                Image(systemName: s.playing ? "waveform" : "pause.fill")
+                    .font(.system(size: 14, weight: .bold)).foregroundStyle(.white.opacity(0.8))
             }
             Spacer(minLength: 0)
             Text(s.title ?? (s.signedIn ? "Nothing playing" : "Player")).font(.subheadline.weight(.bold)).lineLimit(2)
@@ -231,7 +207,7 @@ struct NowPlayingWidgetView: View {
                 Text(s.title ?? "Nothing playing").font(.headline).lineLimit(2)
                 Text(s.artist ?? "Tap to start the DJ").font(.subheadline).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
                 Spacer(minLength: 0)
-                if entry.config.buttons { controls } else if entry.config.showNext { nextLine }
+                if buttons { controls } else if showNext { nextLine }
             }
         }
         .foregroundStyle(.white)
@@ -244,8 +220,8 @@ struct NowPlayingWidgetView: View {
                 Text(s.title ?? "Nothing playing").font(.title3.weight(.bold)).lineLimit(1)
                 Text(s.artist ?? "Tap to start the DJ").font(.subheadline).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
             }
-            if entry.config.showNext { nextLine }
-            if entry.config.buttons { controls.frame(maxWidth: .infinity) }
+            if showNext { nextLine }
+            if buttons { controls.frame(maxWidth: .infinity) }
         }
         .foregroundStyle(.white)
     }
@@ -264,23 +240,16 @@ struct NowPlayingWidgetView: View {
 
     private var controls: some View {
         HStack(spacing: 18) {
-            Button(intent: PreviousSongIntent()) { Image(systemName: "backward.fill").font(.title3) }
-            playButton(size: 40)
-            Button(intent: NextSongIntent()) { Image(systemName: "forward.fill").font(.title3) }
+            Link(destination: WidgetLinks.previous) { Image(systemName: "backward.fill").font(.title3).frame(width: 34, height: 34) }
+            Link(destination: s.title == nil ? WidgetLinks.action("dj") : WidgetLinks.toggle) {
+                Image(systemName: s.playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 17, weight: .bold))
+                    .frame(width: 40, height: 40)
+                    .background(.white.opacity(0.22), in: Circle())
+                    .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 0.6))
+            }
+            Link(destination: WidgetLinks.next) { Image(systemName: "forward.fill").font(.title3).frame(width: 34, height: 34) }
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(.white)
-    }
-
-    private func playButton(size: CGFloat) -> some View {
-        Button(intent: TogglePlayIntent()) {
-            Image(systemName: s.playing ? "pause.fill" : "play.fill")
-                .font(.system(size: size * 0.42, weight: .bold))
-                .frame(width: size, height: size)
-                .background(.white.opacity(0.22), in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 0.6))
-        }
-        .buttonStyle(.plain)
         .foregroundStyle(.white)
     }
 }
@@ -291,86 +260,41 @@ private extension WidgetFamily {
 
 // MARK: - Quick Play
 
-struct QuickPlayConfig: WidgetConfigurationIntent {
-    static let title: LocalizedStringResource = "Quick Play"
-    static let description = IntentDescription("One tap to start the DJ, your Liked Songs or a playlist.")
-
-    @Parameter(title: "Look", default: .accent)
-    var look: WidgetLook
-
-    @Parameter(title: "First button", default: .dj)
-    var kind1: QuickKind
-    @Parameter(title: "First button's playlist")
-    var playlist1: PlaylistEntity?
-
-    @Parameter(title: "Second button", default: .liked)
-    var kind2: QuickKind
-    @Parameter(title: "Second button's playlist")
-    var playlist2: PlaylistEntity?
-
-    @Parameter(title: "Third button", default: .playlist)
-    var kind3: QuickKind
-    @Parameter(title: "Third button's playlist")
-    var playlist3: PlaylistEntity?
-
-    @Parameter(title: "Fourth button", default: .shuffle)
-    var kind4: QuickKind
-    @Parameter(title: "Fourth button's playlist")
-    var playlist4: PlaylistEntity?
-}
-
-struct QuickPlayEntry: TimelineEntry {
-    let date: Date
-    let snap: WidgetSnapshot
-    let config: QuickPlayConfig
-}
-
-struct QuickPlayProvider: AppIntentTimelineProvider {
-    func placeholder(in context: Context) -> QuickPlayEntry {
-        QuickPlayEntry(date: Date(), snap: .sample, config: QuickPlayConfig())
-    }
-
-    func snapshot(for configuration: QuickPlayConfig, in context: Context) async -> QuickPlayEntry {
-        QuickPlayEntry(date: Date(), snap: .current(preview: context.isPreview), config: configuration)
-    }
-
-    func timeline(for configuration: QuickPlayConfig, in context: Context) async -> Timeline<QuickPlayEntry> {
-        Timeline(entries: [QuickPlayEntry(date: Date(), snap: .current(preview: false), config: configuration)], policy: .never)
-    }
-}
-
 struct QuickPlayWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: "QuickPlay", intent: QuickPlayConfig.self, provider: QuickPlayProvider()) { e in
+        StaticConfiguration(kind: "QuickPlayLinks", provider: SnapProvider()) { e in
             QuickPlayView(entry: e)
         }
         .configurationDisplayName("Quick Play")
-        .description("Start the DJ, Liked Songs or your playlists in one tap. Long-press the widget to pick the buttons.")
+        .description("Start the DJ, Liked Songs or a playlist in one tap. Pick the buttons in Player › Settings › Widgets.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
 
 struct QuickPlayView: View {
-    let entry: QuickPlayEntry
+    let entry: SnapEntry
     @Environment(\.widgetFamily) private var family
 
     private struct Item: Identifiable {
         let id: Int
-        let kind: QuickKind
-        let playlist: PlaylistEntity?
+        let action: String           // "dj", "liked", "playlist:<id>"…
+        var playlist: WidgetSnapshot.List?
     }
 
     private var items: [Item] {
-        let c = entry.config
-        var out = [Item(id: 0, kind: c.kind1, playlist: c.playlist1), Item(id: 1, kind: c.kind2, playlist: c.playlist2),
-                   Item(id: 2, kind: c.kind3, playlist: c.playlist3), Item(id: 3, kind: c.kind4, playlist: c.playlist4)]
-        // a "playlist" button with none picked shows one of your playlists
-        var spare = entry.snap.playlists.filter { p in !out.contains { $0.playlist?.id == p.id } }
-        for i in out.indices where out[i].kind == .playlist && out[i].playlist == nil {
-            if !spare.isEmpty {
-                let p = spare.removeFirst()
-                out[i] = Item(id: i, kind: .playlist, playlist: PlaylistEntity(id: p.id, name: p.name, count: p.count))
+        let raw = (entry.snap.quick ?? ["dj", "liked", "playlist:", "shuffle"]) + ["dj", "liked", "shuffle", "resume"]
+        var out = raw.prefix(4).enumerated().map { Item(id: $0.offset, action: $0.element) }
+        var spare = entry.snap.playlists
+        for i in out.indices where out[i].action.hasPrefix("playlist:") {
+            let id = String(out[i].action.dropFirst("playlist:".count))
+            if let p = entry.snap.playlists.first(where: { $0.id == id }) {
+                out[i].playlist = p
+                spare.removeAll { $0.id == id }
             }
+        }
+        // a playlist button with none picked shows one of your playlists
+        for i in out.indices where out[i].action.hasPrefix("playlist:") && out[i].playlist == nil {
+            if !spare.isEmpty { out[i].playlist = spare.removeFirst() }
         }
         return out
     }
@@ -398,7 +322,8 @@ struct QuickPlayView: View {
                 }
             }
         }
-        .containerBackground(for: .widget) { LookBackground(look: entry.config.look, snap: entry.snap, art: widgetImage(entry.snap.art)) }
+        .widgetURL(family == .systemSmall ? link(items[0]) : nil)
+        .containerBackground(for: .widget) { LookBackground(look: entry.snap.widgetLook, snap: entry.snap, art: widgetImage(entry.snap.art)) }
     }
 
     private var header: some View {
@@ -410,44 +335,50 @@ struct QuickPlayView: View {
         .foregroundStyle(.white)
     }
 
+    private func link(_ item: Item) -> URL {
+        if let p = item.playlist { return WidgetLinks.action("playlist/\(p.id)") }
+        if item.action.hasPrefix("playlist:") { return WidgetLinks.action("dj") }
+        return WidgetLinks.action(item.action)
+    }
+
     private func info(_ item: Item) -> (title: String, icon: String, art: UIImage?, colors: [Color]) {
-        switch item.kind {
-        case .dj: return ("DJ", "dial.medium.fill", nil, [entry.snap.accentColor, .purple])
-        case .liked: return ("Liked Songs", "heart.fill", nil, [Color(red: 0.36, green: 0.17, blue: 0.94), Color(red: 0.62, green: 0.75, blue: 1)])
-        case .shuffle: return ("Shuffle all", "shuffle", nil, [.orange, .pink])
-        case .resume: return (entry.snap.title ?? "Resume", "play.fill", widgetImage(entry.snap.art), [.gray, .black])
-        case .playlist:
-            let p = item.playlist
-            let art = entry.snap.playlists.first { $0.id == p?.id }.flatMap { widgetImage($0.art) }
-            return (p?.name ?? "Pick a playlist", "music.note.list", art, [.teal, .blue])
+        if let p = item.playlist { return (p.name, "music.note.list", widgetImage(p.art), [.teal, .blue]) }
+        switch item.action {
+        case "liked": return ("Liked Songs", "heart.fill", nil, [Color(red: 0.36, green: 0.17, blue: 0.94), Color(red: 0.62, green: 0.75, blue: 1)])
+        case "shuffle": return ("Shuffle all", "shuffle", nil, [.orange, .pink])
+        case "resume": return (entry.snap.title ?? "Resume", "play.fill", widgetImage(entry.snap.art), [.gray, .black])
+        default: return ("DJ", "dial.medium.fill", nil, [entry.snap.accentColor, .purple])
         }
     }
 
+    @ViewBuilder
     private func tile(_ item: Item, big: Bool) -> some View {
+        let face = tileFace(item, big: big)
+        if family == .systemSmall { face } else { Link(destination: link(item)) { face } }
+    }
+
+    private func tileFace(_ item: Item, big: Bool) -> some View {
         let i = info(item)
-        return Button(intent: QuickPlayIntent(kind: item.kind, playlist: item.playlist)) {
-            ZStack(alignment: .bottomLeading) {
-                if let art = i.art {
-                    Image(uiImage: art).resizable().scaledToFill()
-                    LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .center, endPoint: .bottom)
-                } else {
-                    LinearGradient(colors: i.colors, startPoint: .topLeading, endPoint: .bottomTrailing)
-                    Image(systemName: i.icon).font(.system(size: big ? 30 : 20, weight: .bold)).foregroundStyle(.white.opacity(0.9))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                if big || family != .systemMedium {
-                    HStack(spacing: 4) {
-                        Image(systemName: "play.fill").font(.system(size: 9, weight: .black))
-                        Text(i.title).font(.caption.weight(.bold)).lineLimit(1)
-                    }
-                    .foregroundStyle(.white)
-                    .padding(8)
-                }
+        return ZStack(alignment: .bottomLeading) {
+            if let art = i.art {
+                Image(uiImage: art).resizable().scaledToFill()
+                LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .center, endPoint: .bottom)
+            } else {
+                LinearGradient(colors: i.colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                Image(systemName: i.icon).font(.system(size: big ? 30 : 20, weight: .bold)).foregroundStyle(.white.opacity(0.9))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .clipShape(RoundedRectangle(cornerRadius: family == .systemSmall ? 18 : 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: family == .systemSmall ? 18 : 14, style: .continuous).stroke(.white.opacity(0.18), lineWidth: 0.6))
+            if big || family != .systemMedium {
+                HStack(spacing: 4) {
+                    Image(systemName: "play.fill").font(.system(size: 9, weight: .black))
+                    Text(i.title).font(.caption.weight(.bold)).lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .padding(8)
+            }
         }
-        .buttonStyle(.plain)
+        .clipShape(RoundedRectangle(cornerRadius: family == .systemSmall ? 18 : 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: family == .systemSmall ? 18 : 14, style: .continuous).stroke(.white.opacity(0.18), lineWidth: 0.6))
     }
 }
 

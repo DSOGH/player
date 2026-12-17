@@ -45,6 +45,7 @@ struct SettingsView: View {
                     DownloadSettingsPage()
                 }
                 row("Siri & Shortcuts", "mic.fill", .indigo, value: nil) { SiriSettingsPage() }
+                row("Widgets", "square.grid.2x2.fill", .cyan, value: nil) { WidgetSettingsPage() }
                 row("Notifications", "bell.badge.fill", .red, value: settings.notifyMessages ? "On" : "Off") { NotificationSettingsPage() }
                 row("Friends", "person.2.fill", .teal, value: nil) { FriendSettingsPage() }
             }
@@ -690,6 +691,17 @@ struct AboutPage: View {
 /// What to say to Siri, and how to make your own words work
 struct SiriSettingsPage: View {
     @State private var refreshed = false
+    @State private var copied: String?
+    private let links: [(String, String)] = [
+        ("Start the DJ", "dsoghplayer://do/dj"),
+        ("Liked Songs", "dsoghplayer://do/liked"),
+        ("Play or pause", "dsoghplayer://do/toggle"),
+        ("Next song", "dsoghplayer://do/next"),
+        ("Shuffle everything", "dsoghplayer://do/shuffle"),
+        ("A playlist (put its name at the end)", "dsoghplayer://do/playlist/"),
+        ("A song or artist (put it after q=)", "dsoghplayer://do/song?q="),
+        ("Queue a song (put it after q=)", "dsoghplayer://do/queue?q="),
+    ]
     private let phrases: [(String, String)] = [
         ("dial.medium.fill", "“Start the DJ in Player”"),
         ("text.append", "“Queue a song in Player”, then say the song"),
@@ -711,6 +723,27 @@ struct SiriSettingsPage: View {
                 Text("Say to Siri")
             } footer: {
                 Text("You can say “DJ Player” instead of “Player”. Siri sends “Play [song] in Player” to Apple's music system, which only App Store apps can use, so for one song say “Song request in Player” and Siri asks what to play.")
+            }
+            .listRowBackground(Theme.card)
+
+            Section {
+                ForEach(links, id: \.0) { l in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(l.0).font(.subheadline.weight(.semibold))
+                            Text(l.1).font(.caption.monospaced()).foregroundStyle(Theme.text2).lineLimit(1)
+                        }
+                        Spacer()
+                        Button { UIPasteboard.general.string = l.1; copied = l.1 } label: {
+                            Image(systemName: copied == l.1 ? "checkmark" : "doc.on.doc")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            } header: {
+                Text("If Siri says “Done” and nothing plays")
+            } footer: {
+                Text("Make your own Siri command: in Shortcuts tap +, add the “Open URLs” action, paste a link from here, and name the shortcut what you'll say (like “DJ time”). For a song request, add “Ask for Input” first and put the answer after q= in the song link. Then say “Hey Siri, DJ time”.")
             }
             .listRowBackground(Theme.card)
 
@@ -769,5 +802,52 @@ struct SiriSettingsPage: View {
         .background(Theme.bg)
         .navigationTitle("Siri & Shortcuts")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// How the Home Screen widgets look and what Quick Play's buttons start
+struct WidgetSettingsPage: View {
+    @EnvironmentObject var settings: Settings
+    @EnvironmentObject var library: LibraryStore
+
+    private var choices: [(String, String)] {
+        [("dj", "The DJ"), ("liked", "Liked Songs"), ("shuffle", "Shuffle everything"), ("resume", "Resume"), ("playlist:", "A playlist (any)")]
+            + library.userPlaylists.map { ("playlist:\($0.id)", "Playlist: \($0.name)") }
+    }
+
+    var body: some View {
+        Page(title: "Widgets") {
+            Section {
+                Picker("Look", selection: $settings.widgetLook) {
+                    Text("Album colors").tag("artwork")
+                    Text("Highlight color").tag("accent")
+                    Text("Dark").tag("dark")
+                }
+                Toggle("Play / skip buttons", isOn: $settings.widgetButtons)
+                Toggle("Show the next mix", isOn: $settings.widgetNext)
+            } header: {
+                Text("Now Playing")
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                ForEach(0..<4, id: \.self) { i in
+                    Picker(["First", "Second", "Third", "Fourth"][i] + " button", selection: Binding(
+                        get: { settings.widgetQuick.indices.contains(i) ? settings.widgetQuick[i] : "dj" },
+                        set: { v in
+                            var q = settings.widgetQuick
+                            while q.count < 4 { q.append("dj") }
+                            q[i] = v
+                            settings.widgetQuick = q
+                        })) {
+                        ForEach(choices, id: \.0) { Text($0.1).tag($0.0) }
+                    }
+                }
+            } header: {
+                Text("Quick Play")
+            } footer: {
+                Text("Add widgets from the Home Screen: press and hold, tap Edit › Add Widget, and pick Player. A widget's buttons open Player and start the music.")
+            }
+            .listRowBackground(Theme.card)
+        }
     }
 }

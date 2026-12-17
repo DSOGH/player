@@ -152,6 +152,63 @@ enum IntentRunner {
     }
 }
 
+// MARK: - links that do something (widgets, and Shortcuts' "Open URLs")
+
+/// dsoghplayer://do/dj · liked · shuffle · resume · toggle · next · previous · playlist/<id or name>
+/// dsoghplayer://do/song?q=<song or artist> · dsoghplayer://do/queue?q=<song>
+enum URLActions {
+    @MainActor
+    static func handle(_ url: URL) -> Bool {
+        guard url.scheme == "dsoghplayer", url.host == "do" else { return false }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        let what = parts.first?.lowercased() ?? ""
+        let rest = parts.dropFirst().joined(separator: "/")
+        let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value ?? rest
+        let app = AppModel.shared
+        IntentLog.add("link: \(what) \(q)")
+        Task { @MainActor in
+            var said: String
+            switch what {
+            case "toggle", "playpause": said = await IntentRunner.togglePlay()
+            case "next", "skip": said = await IntentRunner.next()
+            case "previous", "back": said = await IntentRunner.previous()
+            case "liked": said = await IntentRunner.quickPlay(.liked, playlistId: nil)
+            case "shuffle": said = await IntentRunner.quickPlay(.shuffle, playlistId: nil)
+            case "resume", "play": said = await IntentRunner.quickPlay(.resume, playlistId: nil)
+            case "playlist":
+                if let why = await IntentRunner.notReady() { said = why; break }
+                let lib = app.library
+                let pl = lib.userPlaylist(q) ?? lib.userPlaylists.first { $0.name.caseInsensitiveCompare(q) == .orderedSame }
+                    ?? lib.userPlaylists.first { $0.name.localizedCaseInsensitiveContains(q) }
+                said = await IntentRunner.quickPlay(.playlist, playlistId: pl?.id)
+            case "song", "artist":
+                if let why = await IntentRunner.notReady() { said = why; break }
+                if let a = IntentRunner.findArtist(q) {
+                    app.player.playDJSet(a.tracks, from: "\(a.name) mix")
+                    said = "Mixing \(a.name)."
+                } else if let t = IntentRunner.findSongs(q).first {
+                    app.player.startRadio(t)
+                    said = "Playing \(t.title)."
+                } else {
+                    said = "Couldn’t find “\(q)” in your library"
+                }
+            case "queue":
+                if let why = await IntentRunner.notReady() { said = why; break }
+                if let t = IntentRunner.findSongs(q).first {
+                    app.player.addToQueue([t])
+                    said = "Added \(t.title) to play next"
+                } else {
+                    said = "Couldn’t find “\(q)” in your library"
+                }
+            default: said = await IntentRunner.startDJ()
+            }
+            IntentLog.add("→ \(said)")
+            app.showToast(said)
+        }
+        return true
+    }
+}
+
 // MARK: - Home Screen quick actions (press and hold the app icon)
 
 @MainActor

@@ -208,6 +208,10 @@ final class Settings: ObservableObject {
     @Published var carModeAuto: Bool { didSet { d.set(carModeAuto, forKey: "carModeAuto") } }
     @Published var shareNowPlaying: Bool { didSet { d.set(shareNowPlaying, forKey: "shareNowPlaying") } }
     @Published var rememberSearches: Bool { didSet { d.set(rememberSearches, forKey: "rememberSearches") } }
+    @Published var widgetLook: String { didSet { d.set(widgetLook, forKey: "widgetLook"); WidgetBridge.shared.schedule(force: true) } }
+    @Published var widgetButtons: Bool { didSet { d.set(widgetButtons, forKey: "widgetButtons"); WidgetBridge.shared.schedule(force: true) } }
+    @Published var widgetNext: Bool { didSet { d.set(widgetNext, forKey: "widgetNext"); WidgetBridge.shared.schedule(force: true) } }
+    @Published var widgetQuick: [String] { didSet { d.set(widgetQuick, forKey: "widgetQuick"); WidgetBridge.shared.schedule(force: true) } }
     @Published var friendRelay: String { didSet { d.set(friendRelay, forKey: "friendRelay") } }
     @Published var cloudSync: Bool { didSet { d.set(cloudSync, forKey: "cloudSync") } }
     /// the DJ's voice: the iPhone's own, or a realistic one from a service you have a key for
@@ -258,7 +262,7 @@ final class Settings: ObservableObject {
             "maxTempoChange": 6.0, "skipSilence": true, "gaplessAlbums": true, "voice": "off",
             "voiceDuck": 0.3, "leveling": true, "eqOn": false, "autoplay": true, "reportPlays": true,
             "cacheLimitGB": 2.0, "songCleanup": "everyTwo", "cleanOnClose": true, "ntfyAlerts": false, "beatPulse": true, "keyLock": false, "splitLayout": true, "splitSwap": false,
-            "splitGap": 0.0, "carModeAuto": true, "shareNowPlaying": false, "rememberSearches": true, "friendRelay": "https://ntfy.sh",
+            "splitGap": 0.0, "carModeAuto": true, "shareNowPlaying": false, "rememberSearches": true, "widgetLook": "artwork", "widgetButtons": true, "widgetNext": true, "widgetQuick": ["dj", "liked", "playlist:", "shuffle"], "friendRelay": "https://ntfy.sh",
             "cloudSync": true, "voiceEngine": "system", "aiWriter": true, "writerModel": "openai/gpt-4o-mini",
             "cloudVoice": "ash", "elevenVoiceId": "21m00Tcm4TlvDq8ikWAM",
             "elevenModel": "eleven_multilingual_v2", "voiceDelivery": "radio",
@@ -294,6 +298,10 @@ final class Settings: ObservableObject {
         carModeAuto = d.bool(forKey: "carModeAuto")
         shareNowPlaying = d.bool(forKey: "shareNowPlaying")
         rememberSearches = d.bool(forKey: "rememberSearches")
+        widgetLook = d.string(forKey: "widgetLook") ?? "artwork"
+        widgetButtons = d.bool(forKey: "widgetButtons")
+        widgetNext = d.bool(forKey: "widgetNext")
+        widgetQuick = d.stringArray(forKey: "widgetQuick") ?? ["dj", "liked", "playlist:", "shuffle"]
         friendRelay = d.string(forKey: "friendRelay") ?? "https://ntfy.sh"
         cloudSync = d.bool(forKey: "cloudSync")
         voiceEngine = VoiceEngine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system
