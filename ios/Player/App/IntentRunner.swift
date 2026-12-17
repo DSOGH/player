@@ -137,14 +137,29 @@ enum IntentRunner {
 
     private static let versions = ["remix", "live", "instrumental", "acapella", "sped up", "slowed", "karaoke", "edit", "version", "mix"]
 
+    /// what was said, worked out once (not once per song)
+    @MainActor
+    private struct Query {
+        let qk: String, ql: String          // the title part
+        let ak: String?, al: String?        // after "by", if said
+        let wk: String, wl: String          // all of it
+        init(title: String, artist: String?, whole: String) {
+            qk = IntentRunner.key(title); ql = IntentRunner.loose(title)
+            ak = artist.map(IntentRunner.key); al = artist.map(IntentRunner.loose)
+            wk = IntentRunner.key(whole); wl = IntentRunner.loose(whole)
+        }
+    }
+
     /// how well a song fits what was said (0 = not at all)
-    private static func score(_ t: Track, title q: String, artist a: String?, whole: String) -> Int {
-        let tk = key(t.title), qk = key(q)
+    private static func score(_ t: Track, _ q: Query) -> Int {
+        let tk = key(t.title)
+        let qk = q.qk
         guard tk.count >= 2, !qk.isEmpty else { return 0 }
+        let tl = String(tk.filter { !"aeiou ".contains($0) })
         var s: Int
         if tk == qk {
             s = 100
-        } else if loose(tk) == loose(qk), loose(qk).count >= 3 {
+        } else if tl == q.ql, q.ql.count >= 3 {
             s = 90
         } else if tk.count >= 3, (" " + qk + " ").contains(" " + tk + " ") {
             // the whole title was said, with more words around it (often the artist): longer titles win
@@ -155,20 +170,19 @@ enum IntentRunner {
         } else {
             return 0
         }
-        let ak = key(t.artist), al = loose(t.artist)
-        if let a {
-            let k = key(a), l = loose(a)
+        let ak = key(t.artist)
+        let al = String(ak.filter { !"aeiou ".contains($0) })
+        if let k = q.ak, let l = q.al {
             if ak == k || (al == l && l.count >= 3) { s += 40 }
             else if !k.isEmpty, ak.contains(k) || k.contains(ak) || (l.count >= 3 && (al.contains(l) || l.contains(al))) { s += 25 }
             else { s -= 30 }
         } else if ak.count >= 3 {
             // "lucid dreams juice wrld": the artist was said too, without "by"
-            let w = key(whole), wl = loose(whole)
-            if (" " + w + " ").contains(" " + ak + " ") || (al.count >= 4 && wl.contains(al) && !loose(t.title).contains(al)) { s += 35 }
+            if (" " + q.wk + " ").contains(" " + ak + " ") || (al.count >= 4 && q.wl.contains(al) && !tl.contains(al)) { s += 35 }
         }
         // the plain version unless a remix / live one was asked for
-        let asked = key(whole)
-        for v in versions where tk.contains(v) && !asked.contains(v) { s -= 8; break }
+        let words = " " + tk + " ", asked = " " + q.wk + " "
+        for v in versions where words.contains(" \(v) ") && !asked.contains(" \(v) ") { s -= 8; break }
         if app.library.isLiked(t) { s += 3 }
         return s
     }
@@ -183,8 +197,9 @@ enum IntentRunner {
                 title = String(phrase[..<r.lowerBound])
                 artist = String(phrase[r.upperBound...])
             }
+            let q = Query(title: title, artist: artist, whole: phrase)
             for t in lib.tracks {
-                let s = score(t, title: title, artist: artist, whole: phrase)
+                let s = score(t, q)
                 if s > 0, s > (results[t.id]?.1 ?? 0) { results[t.id] = (t, s) }
             }
         }
