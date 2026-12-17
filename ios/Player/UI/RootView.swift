@@ -177,6 +177,10 @@ struct MainView: View {
                         .fullScreenCover(isPresented: $player.showNowPlaying) { NowPlayingView() }
                 }
             }
+            // keep the top bars clear of a clock pill drawn over the corner (fold cover screen, opened sideways)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                Color.clear.frame(height: statusPillRoom(top: geo.safeAreaInsets.top, height: size.height))
+            }
         }
         .ignoresSafeArea(.keyboard)
         .overlay(alignment: .top) {

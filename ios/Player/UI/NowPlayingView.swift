@@ -22,8 +22,14 @@ struct NowPlayingView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let w = geo.size.width, h = geo.size.height
+            let w = geo.size.width, fullH = geo.size.height
+            // room for a clock pill the screen draws over the top corner (fold cover screen / opened sideways)
+            let room = statusPillRoom(top: geo.safeAreaInsets.top, height: fullH)
+            let h = fullH - room
             let wide = w > h * 1.15 && h < 560      // a phone on its side: artwork left, controls right
+            // what's left for the artwork once everything else has its space (so nothing gets pushed off the screen)
+            let others: CGFloat = (classic ? (settings.showNextMix ? 400 : 355) : (settings.showNextMix ? 410 : 362)) + (embedded ? 0 : 13)
+            let artSide = max(110, min(w - 48, h - others, 420))
             Group {
                 if wide && panel == nil {
                     HStack(spacing: 28) {
@@ -59,7 +65,7 @@ struct NowPlayingView: View {
                             controlRow(compact: true)
                         } else if classic {
                             Spacer(minLength: 10)
-                            artwork(width: max(120, min(w - 48, h * 0.44, 420)))
+                            artwork(width: artSide)
                             Spacer(minLength: 16)
                             classicTitleRow
                             Scrubber().padding(.top, 16)
@@ -67,7 +73,7 @@ struct NowPlayingView: View {
                             Spacer(minLength: 10)
                         } else {
                             Spacer(minLength: 10)
-                            artwork(width: max(120, min(w - 48, h * 0.46, 420)))
+                            artwork(width: artSide)
                             Spacer(minLength: 16)
                             titleRow
                             Scrubber().padding(.top, 14)
@@ -76,9 +82,9 @@ struct NowPlayingView: View {
                             Spacer(minLength: 12)
                         }
                         if classic {
-                            classicBottom.padding(.bottom, 8)
+                            classicBottom.padding(.bottom, 10)
                         } else {
-                            bottomBar.padding(.bottom, 8)
+                            bottomBar.padding(.bottom, 10)
                         }
                     }
                 }
@@ -86,10 +92,11 @@ struct NowPlayingView: View {
             .padding(.horizontal, 24)
             // the content is exactly the screen's size: nothing (like the blurred artwork) can widen it
             .frame(width: w, height: h)
+            .padding(.top, room)
             .background { background }
             .offset(y: dragY)
             .gesture(
-                DragGesture()
+                DragGesture(minimumDistance: 16)
                     .onChanged { v in
                         guard !embedded, panel == nil else { return }
                         if v.translation.height > 0, abs(v.translation.height) > abs(v.translation.width) { dragY = v.translation.height }
@@ -97,7 +104,9 @@ struct NowPlayingView: View {
                     .onEnded { v in
                         guard !embedded, panel == nil else { return }
                         if v.translation.height > 140 { dismiss() } else { withAnimation(.spring()) { dragY = 0 } }
-                    }
+                    },
+                // next to the library there's nothing to swipe away: leave every touch to the buttons
+                including: embedded ? .subviews : .all
             )
         }
         .sheet(isPresented: $booth) { DJBoothView().presentationDetents([.large]) }
@@ -163,7 +172,7 @@ struct NowPlayingView: View {
     private var topBar: some View {
         HStack {
             if embedded {
-                Color.clear.frame(width: 40, height: 40)
+                moreMenu
             } else {
                 Button { dismiss() } label: {
                     Image(systemName: "chevron.down").font(.title3.weight(.semibold)).frame(width: 40, height: 40)
@@ -175,6 +184,16 @@ struct NowPlayingView: View {
                 Text(player.playingFrom.isEmpty ? "Your library" : player.playingFrom).font(.footnote.weight(.semibold)).lineLimit(1)
             }
             Spacer()
+            if embedded {
+                Color.clear.frame(width: 44, height: 44)
+            } else {
+                moreMenu
+            }
+        }
+        .foregroundStyle(.white)
+    }
+
+    private var moreMenu: some View {
             Menu {
                 if let t = player.current {
                     Button { player.startRadio(t) } label: { Label("Start DJ Radio", systemImage: "dot.radiowaves.left.and.right") }
@@ -199,10 +218,8 @@ struct NowPlayingView: View {
                     Text("Repeat one").tag(RepeatMode.one)
                 }
             } label: {
-                Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 40, height: 40)
+                Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
             }
-        }
-        .foregroundStyle(.white)
     }
 
     private var sleepLabel: String {
@@ -384,7 +401,7 @@ struct NowPlayingView: View {
             HStack {
                 panelButton(.lyrics, "text.bubble")
                 Spacer()
-                Button { booth = true } label: { Image(systemName: "waveform.path.ecg").font(.title3).frame(width: 40, height: 34) }
+                Button { booth = true } label: { Image(systemName: "waveform.path.ecg").font(.title3).frame(width: 48, height: 44).contentShape(Rectangle()) }
                 Spacer()
                 ModePill()
                 Spacer()
@@ -421,24 +438,34 @@ struct NowPlayingView: View {
         HStack {
             panelButton(.lyrics, "quote.bubble")
             Spacer()
-            Button { booth = true } label: { Image(systemName: "waveform").font(.title3).frame(width: 40, height: 34) }
+            Button { booth = true } label: { Image(systemName: "waveform").font(.title3).frame(width: 48, height: 44).contentShape(Rectangle()) }
             Spacer()
-            AirPlayButton().frame(width: 34, height: 34)
+            AirPlayButton().frame(width: 44, height: 44)
             Spacer()
             panelButton(.queue, "list.bullet")
         }
         .foregroundStyle(.white.opacity(0.85))
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 8)
     }
 
     private func panelButton(_ p: Panel, _ icon: String) -> some View {
         Button { toggle(p) } label: {
             Image(systemName: panel == p ? icon.replacingOccurrences(of: "bubble", with: "bubble.fill") : icon)
                 .font(.title3)
-                .frame(width: 40, height: 34)
-                .background(panel == p ? Color.white.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .frame(width: 48, height: 40)
+                .background(panel == p ? Color.white.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 10))
+                .frame(height: 44)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(PressableStyle(scale: 0.85))
     }
+}
+
+/// Some screens (a foldable's cover screen, or one opened sideways) draw the clock and battery as a floating pill
+/// over the top corner without keeping room for it. How much to move down so buttons don't end up under it.
+func statusPillRoom(top: CGFloat, height: CGFloat) -> CGFloat {
+    guard UIDevice.current.userInterfaceIdiom == .phone, height >= 480, top < 44 else { return 0 }
+    return 44 - top
 }
 
 /// Seek bar with the mix marked on it

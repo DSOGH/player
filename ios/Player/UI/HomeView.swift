@@ -161,9 +161,12 @@ struct HomeView: View {
         .background(Theme.bg)
         .navigationTitle(greeting)
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) { ProfileButton() }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button { app.showSettings = true } label: { Image(systemName: "gearshape.fill") }
+            // both on the left: the top-right corner can be under the clock on some screens
+            ToolbarItemGroup(placement: .navigationBarLeading) {
+                ProfileButton()
+                Button { app.showSettings = true } label: {
+                    Image(systemName: "gearshape.fill").frame(width: 36, height: 36).contentShape(Rectangle())
+                }
             }
         }
         .libraryDestinations()
