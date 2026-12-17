@@ -94,9 +94,8 @@ struct TrackRow: View {
     }
 }
 
-/// Swipes on a song in a list: swipe right to add it to the queue, swipe left to like it (or, in your own
-/// playlists, to take it out). The row follows your finger over a colored glass pill that grows with it,
-/// clicks when it's far enough, shows a check and springs back.
+/// Swipes on a song in a list (iOS's own, in Liquid Glass): swipe right to add it to the queue,
+/// swipe left to like it (or, in your own playlists, to take it out)
 struct TrackSwipes: ViewModifier {
     /// redraws when the accent color moves (RGB / Album colors)
     @ObservedObject private var accentLive = AccentLive.shared
@@ -106,137 +105,36 @@ struct TrackSwipes: ViewModifier {
     var remove: (() -> Void)?
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var library: LibraryStore
-    @Environment(\.editMode) private var editMode
-
-    @State private var dx: CGFloat = 0
-    @State private var axis = 0          // 0 not decided yet, 1 sideways (ours), -1 up/down (a scroll)
-    @State private var armed = 0         // 1 right (queue), -1 left (like / remove)
-    @State private var done = 0          // the action that just happened, while its check shows
-    @State private var width: CGFloat = 360
-
-    private var hasLeft: Bool { remove != nil || like }
 
     func body(content: Content) -> some View {
-        let editing = editMode?.wrappedValue.isEditing == true
-        content
-            .offset(x: dx)
-            .background { under }
-            .background(GeometryReader { g in Color.clear.onAppear { width = max(200, g.size.width) } })
-            .simultaneousGesture(drag, including: editing ? .subviews : .all)
-            // the system's own swipe-to-delete would fight ours; deleting stays in Edit
-            .deleteDisabled(!editing)
-    }
-
-    // MARK: the pill under the row
-
-    private var progress: CGFloat { min(1, abs(dx) / (width * 0.28)) }
-
-    @ViewBuilder
-    private var under: some View {
-        let right = dx > 0 || done == 1
-        let show = dx != 0 || done != 0
-        GeometryReader { g in
-            let h = max(30, g.size.height - 8)
-            let w = max(h, abs(dx) - 8)
-            let tint: Color = right ? Color(hex: "#1fbf5f") : (remove != nil ? .red : Theme.accent)
-            let icon: String = {
-                if done != 0 { return "checkmark" }
-                if right { return "text.append" }
-                if remove != nil { return "trash.fill" }
-                return library.isLiked(track) ? "heart.slash.fill" : "heart.fill"
-            }()
-            let text: String = {
-                if done == 1 { return "Queued" }
-                if done == -1 { return remove != nil ? "Removed" : (library.isLiked(track) ? "Liked" : "Unliked") }
-                if right { return "Queue" }
-                if remove != nil { return "Remove" }
-                return library.isLiked(track) ? "Unlike" : "Like"
-            }()
-            ZStack(alignment: right ? .leading : .trailing) {
-                Capsule()
-                    .fill(tint.opacity(armed != 0 || done != 0 ? 0.95 : 0.35 + 0.45 * progress))
-                    .overlay(Capsule().stroke(LinearGradient(colors: [.white.opacity(0.45), .white.opacity(0.05)], startPoint: .top, endPoint: .bottom), lineWidth: 0.8))
-                    .overlay(alignment: .top) {
-                        Capsule().fill(LinearGradient(colors: [.white.opacity(0.22), .clear], startPoint: .top, endPoint: .center))
-                    }
-                    .frame(width: done != 0 ? h : w, height: h)
-                    .shadow(color: tint.opacity(armed != 0 ? 0.55 : 0.2), radius: armed != 0 ? 10 : 4)
-                HStack(spacing: 6) {
-                    Image(systemName: icon).font(.system(size: 15, weight: .bold))
-                        .scaleEffect(armed != 0 || done != 0 ? 1.15 : 0.7 + 0.3 * progress)
-                    if done == 0, w > h * 2.4 {
-                        Text(text).font(.caption.weight(.bold)).lineLimit(1).transition(.opacity)
-                    }
-                }
-                .foregroundStyle(.white)
-                .frame(width: done != 0 ? h : nil, height: h)
-                .padding(.horizontal, done != 0 ? 0 : 12)
-                .opacity(done != 0 ? 1 : Double(0.3 + 0.7 * progress))
+        let liked = library.isLiked(track)
+        let queued = content.swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button {
+                player.addToQueue([track])
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                AppModel.shared.showToast("Added to queue", undo: { [player, track] in player.removeQueued(track) })
+            } label: {
+                Label("Queue", systemImage: "text.append")
             }
-            .frame(width: g.size.width, height: g.size.height, alignment: right ? .leading : .trailing)
-            .overlay(alignment: right ? .leading : .trailing) {
-                if done != 0 {
-                    Text(text).font(.caption.weight(.bold)).foregroundStyle(.white)
-                        .padding(right ? .leading : .trailing, h + 8)
-                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
-                }
-            }
+            .tint(Color(hex: "#1fbf5f"))
         }
-        .padding(.horizontal, -8)
-        .opacity(show ? 1 : 0)
-        .allowsHitTesting(false)
-    }
-
-    // MARK: the gesture
-
-    private var drag: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { v in
-                if axis == 0 {
-                    let mx = v.translation.width, my = v.translation.height
-                    axis = abs(mx) > abs(my) * 1.2 ? 1 : -1
-                }
-                guard axis == 1 else { return }
-                let raw = v.translation.width
-                let lim = width * 0.45
-                var d = abs(raw) < lim ? abs(raw) : lim + (abs(raw) - lim) * 0.2
-                if raw < 0, !hasLeft { d = min(d, 24) }
-                dx = raw < 0 ? -d : d
-                let a = abs(dx) > width * 0.28 ? (dx > 0 ? 1 : (hasLeft ? -1 : 0)) : 0
-                if a != armed {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) { armed = a }
-                    if a != 0 { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
-                }
+        if let remove {
+            queued.swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button(role: .destructive) { remove() } label: { Label("Remove", systemImage: "trash") }
             }
-            .onEnded { _ in
-                defer { axis = 0 }
-                guard axis == 1 else { return }
-                let go = armed
-                armed = 0
-                if go != 0 {
-                    perform(go)
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.65)) { done = go }
-                }
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.82).delay(go != 0 ? 0.12 : 0)) { dx = 0 }
-                if go != 0 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) {
-                        withAnimation(.easeOut(duration: 0.25)) { done = 0 }
-                    }
-                }
-            }
-    }
-
-    private func perform(_ go: Int) {
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-        if go > 0 {
-            player.addToQueue([track])
-            AppModel.shared.showToast("Added to queue", undo: { [player] in player.removeQueued(track) })
-        } else if let remove {
-            remove()
         } else if like {
-            let liked = library.isLiked(track)
-            library.toggleLike(track)
-            AppModel.shared.showToast(liked ? "Removed from Liked Songs" : "Added to Liked Songs")
+            queued.swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button {
+                    library.toggleLike(track)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    AppModel.shared.showToast(liked ? "Removed from Liked Songs" : "Added to Liked Songs")
+                } label: {
+                    Label(liked ? "Unlike" : "Like", systemImage: liked ? "heart.slash.fill" : "heart.fill")
+                }
+                .tint(Theme.accent)
+            }
+        } else {
+            queued
         }
     }
 }

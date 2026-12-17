@@ -30,8 +30,6 @@ targets:
         UILaunchScreen:
           UIColorName: ""
         UIBackgroundModes: [audio, fetch]
-        # the classic navigation look on iOS 26: big titles that shrink into the back button and grow back
-        UIDesignRequiresCompatibility: true
         BGTaskSchedulerPermittedIdentifiers: [com.dsogh.player.refresh]
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
