@@ -257,6 +257,8 @@ struct VoiceSettingsView: View {
     @State private var saved: [String: Bool] = [:]
     @State private var elevenVoices: [VoiceOption] = []
     @State private var elevenCredits: (used: Int, limit: Int)?
+    @State private var pasted = ""
+    @ObservedObject private var status = VoiceStatus.shared
 
     /// the DJ picks that are on your account (all of them until the account list has loaded)
     private var elevenPicks: [VoiceOption] {
@@ -329,12 +331,26 @@ struct VoiceSettingsView: View {
                             ForEach(mine) { Text($0.name).tag($0.id) }
                         }
                     }
-                    TextField("Or paste a voice ID", text: $settings.elevenVoiceId).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    HStack {
+                        TextField("Or paste a voice ID or link", text: $pasted)
+                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                            .font(.footnote)
+                            .onSubmit(usePasted)
+                        if !pasted.isEmpty { Button("Use", action: usePasted).font(.footnote.weight(.semibold)) }
+                    }
+                    if !settings.elevenVoiceId.isEmpty, !elevenPicks.contains(where: { $0.id == settings.elevenVoiceId }) {
+                        HStack {
+                            Text("Using").foregroundStyle(Theme.text2)
+                            Spacer()
+                            Text(elevenVoices.first { $0.id == settings.elevenVoiceId }?.name ?? settings.elevenVoiceId)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
                         .font(.footnote)
+                    }
                 } header: {
                     Text("Voice")
                 } footer: {
-                    Text("Pick one, then “Hear it” below (each listen uses a few credits). Voices from the ElevenLabs Voice Library can be used once you add them to your account (paid plans).")
+                    Text("Pick one, then “Hear it” below (each listen uses a few credits). The voices listed here work on every plan. Voices you add from the ElevenLabs Voice Library (marked with a type, like “professional”) only work from apps on a paid plan; on the free plan Brian fills in.")
                 }
                 Section {
                     Picker("Delivery", selection: $settings.voiceDelivery) {
@@ -381,7 +397,25 @@ struct VoiceSettingsView: View {
                 Button {
                     player.voice.preview(player.current)
                 } label: {
-                    Label("Hear it", systemImage: "play.circle.fill")
+                    HStack {
+                        Label(status.busy ? "Making the line…" : "Hear it", systemImage: "play.circle.fill")
+                        Spacer()
+                        if status.busy { ProgressView() }
+                    }
+                }
+                .disabled(status.busy)
+                if let last = status.lastSpoke {
+                    HStack {
+                        Text("Last line").foregroundStyle(Theme.text2)
+                        Spacer()
+                        Text(last).multilineTextAlignment(.trailing)
+                    }
+                    .font(.footnote)
+                }
+                if let problem = status.problem, settings.voiceEngine != .system {
+                    Label(problem, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
                 }
             } footer: {
                 Text("Lines and their recordings are made during the song before, so the DJ comes in right on the mix. Recordings are kept on the phone, so nothing is paid for twice.")
@@ -433,6 +467,14 @@ struct VoiceSettingsView: View {
                 .font(.footnote)
             }
         }
+    }
+
+    private func usePasted() {
+        let id = VoiceMaker.voiceId(from: pasted)
+        guard !id.isEmpty else { return }
+        settings.elevenVoiceId = id
+        pasted = ""
+        status.report(nil)
     }
 
     private func save(_ name: String) {

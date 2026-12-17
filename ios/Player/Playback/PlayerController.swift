@@ -173,6 +173,8 @@ final class PlayerController: ObservableObject {
         if keepCurrent, let cur = current, activeMix == nil {
             queue = Array(queue.prefix(index + 1 + queuedCount)) + list.filter { $0.id != cur.id && (!downloads.offline || downloads.has($0)) }
             playingFrom = from
+            // no intro to talk over: the DJ says hi on the first mix
+            voice.startSession(onNextMix: true)
             queueChanged()
         } else {
             play(list, from: from)

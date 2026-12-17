@@ -2,6 +2,28 @@ import AVFoundation
 import CryptoKit
 import Security
 
+/// What happened the last time the DJ tried to talk in a cloud voice (shown in Settings, and once as a toast)
+@MainActor
+final class VoiceStatus: ObservableObject {
+    static let shared = VoiceStatus()
+    /// the last problem the voice service reported, in plain words (nil when the last line worked)
+    @Published var problem: String?
+    /// what read the last line, e.g. "ElevenLabs · Brian" or "iPhone voice"
+    @Published var lastSpoke: String?
+    @Published var busy = false
+    private var toasted: Set<String> = []
+
+    func report(_ problem: String?) {
+        self.problem = problem
+    }
+
+    /// tell the listener once per kind of problem (not on every song)
+    func toastOnce(_ text: String) {
+        guard toasted.insert(text).inserted else { return }
+        AppModel.shared.showToast(text)
+    }
+}
+
 struct VoiceOption: Identifiable, Hashable {
     let id: String
     let name: String
@@ -17,6 +39,14 @@ enum VoiceEngine: String, CaseIterable, Identifiable {
         case .openRouter: return "OpenRouter (experimental)"
         case .openAI: return "OpenAI"
         case .elevenLabs: return "ElevenLabs (most human)"
+        }
+    }
+    var shortName: String {
+        switch self {
+        case .system: return "iPhone"
+        case .openRouter: return "OpenRouter"
+        case .openAI: return "OpenAI"
+        case .elevenLabs: return "ElevenLabs"
         }
     }
     /// which saved key it needs
@@ -75,6 +105,8 @@ final class DJVoice: NSObject {
     private var audio: AVAudioPlayer?
     private var count = 0
     private var spokeIntro = false
+    /// a DJ session started over a song that was already on: say hello on the very next mix
+    private var welcomeOnMix = false
     private var recent: [String] = []
     private var prepared: [String: Prepared] = [:]
     private let settings = Settings.shared
@@ -125,8 +157,19 @@ final class DJVoice: NSObject {
     func reset() {
         count = 0
         spokeIntro = false
+        welcomeOnMix = false
         for p in prepared.values { p.task?.cancel() }
         prepared = [:]
+    }
+
+    /// A new DJ session. If a song is already playing (no intro to talk over), the DJ says hi on the first mix
+    /// instead of waiting for its usual turn.
+    func startSession(onNextMix: Bool) {
+        reset()
+        if onNextMix {
+            spokeIntro = true
+            welcomeOnMix = true
+        }
     }
 
     // MARK: - when to talk
@@ -141,9 +184,9 @@ final class DJVoice: NSObject {
 
     /// Get the line for the next transition ready (call as soon as the next song and the mix are known).
     func prepare(from prev: Track?, to t: Track, plan: MixPlan?, analysis: Analysis?, mode: VoiceMode) {
-        guard willTalk(after: count + 1, mode: mode) else { return }
+        guard mode != .off, welcomeOnMix || willTalk(after: count + 1, mode: mode) else { return }
         if let p = prepared[t.id], p.task != nil { return }
-        start(Context(prev: prev, track: t, plan: plan, analysis: analysis, intro: false), mode: mode)
+        start(Context(prev: prev, track: t, plan: plan, analysis: analysis, intro: welcomeOnMix), mode: mode)
     }
 
     /// First song of a session
@@ -151,7 +194,8 @@ final class DJVoice: NSObject {
         guard mode != .off, !spokeIntro else { return }
         spokeIntro = true
         let p = prepared[t.id] ?? start(Context(prev: nil, track: t, plan: nil, analysis: nil, intro: true), mode: mode)
-        speak(p, waitUpTo: 5)
+        // a cloud voice needs a moment longer the first time (the line is written, then recorded)
+        speak(p, waitUpTo: settings.voiceEngine == .system ? 5 : 9)
     }
 
     /// Start writing an intro for the first song while it downloads.
@@ -164,9 +208,11 @@ final class DJVoice: NSObject {
     func afterMix(from prev: Track?, to t: Track, plan: MixPlan?, analysis: Analysis?, mode: VoiceMode) {
         guard mode != .off else { return }
         count += 1
-        guard willTalk(after: count, mode: mode) else { return }
-        let p = prepared[t.id] ?? start(Context(prev: prev, track: t, plan: plan, analysis: analysis, intro: false), mode: mode)
-        speak(p, waitUpTo: 3)
+        let welcome = welcomeOnMix
+        guard welcome || willTalk(after: count, mode: mode) else { return }
+        welcomeOnMix = false
+        let p = prepared[t.id] ?? start(Context(prev: prev, track: t, plan: plan, analysis: analysis, intro: welcome), mode: mode)
+        speak(p, waitUpTo: welcome ? 6 : 3)
         // old ones are no use any more
         prepared = prepared.filter { $0.key == t.id }
     }
@@ -179,7 +225,8 @@ final class DJVoice: NSObject {
                                container: "", codec: "", thumb: nil, addedAt: 0, genre: "Pop", rating: 0, bitrate: 0)
         prepared[track.id] = nil
         let p = start(Context(prev: nil, track: track, plan: nil, analysis: nil, intro: true), mode: .chatty)
-        speak(p, waitUpTo: 12)
+        VoiceStatus.shared.busy = true
+        speak(p, waitUpTo: 20, preview: true)
     }
 
     @discardableResult
@@ -205,17 +252,40 @@ final class DJVoice: NSObject {
 
     // MARK: - speaking
 
-    private func speak(_ p: Prepared, waitUpTo seconds: Double) {
+    private func speak(_ p: Prepared, waitUpTo seconds: Double, preview: Bool = false) {
         Task {
             // wait for the line (and its voice) to be ready, but not forever: a late line is worse than a plain one
             let deadline = Date().addingTimeInterval(seconds)
             while !p.done, Date() < deadline {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
+            let status = VoiceStatus.shared
+            status.busy = false
+            let engine = settings.voiceEngine
             let text = p.text ?? p.fallback
             remember(text)
-            if p.text == text, let f = p.file, play(f) { return }
+            if p.text == text, let f = p.file, play(f) {
+                status.lastSpoke = VoiceMaker.lastVoiceLabel ?? engine.title
+                return
+            }
             sayWithSystemVoice(text)
+            guard engine != .system else {
+                status.lastSpoke = "iPhone voice"
+                return
+            }
+            let why: String
+            if !p.done {
+                why = "\(engine.shortName) took too long"
+            } else if Keychain.get(engine.keyName ?? "") == nil {
+                why = "no \(engine.shortName) key saved"
+                status.report("Add your \(engine.shortName) API key in Settings › DJ voice.")
+            } else {
+                why = "\(engine.shortName) didn't make it"
+            }
+            status.lastSpoke = "iPhone voice (\(why))"
+            if !preview, let problem = status.problem {
+                status.toastOnce("DJ voice: \(problem)")
+            }
         }
     }
 
@@ -438,16 +508,22 @@ enum VoiceMaker {
         let url = dir.appendingPathComponent("\(tag).\(ext)")
         if FileManager.default.fileExists(atPath: url.path) { return url }
         let data: Data?
+        var exact = true
         switch engine {
         case .openAI: data = await openAI(text, voice: voice, key: key)
-        case .elevenLabs: data = await eleven(text, voice: voice, key: key)
+        case .elevenLabs:
+            let r = await eleven(text, voice: voice, key: key)
+            data = r?.data
+            exact = r?.exact ?? true
         case .openRouter: data = await openRouter(text, voice: voice, key: key)
         case .system: data = nil
         }
         guard let data, data.count > 1000 else { return nil }
-        try? data.write(to: url, options: .atomic)
-        prune()
-        return url
+        // a stand-in voice isn't kept under your voice's name, so it's made again in the right one later
+        let out = exact ? url : FileManager.default.temporaryDirectory.appendingPathComponent("\(tag).\(ext)")
+        try? data.write(to: out, options: .atomic)
+        if exact { prune() }
+        return out
     }
 
     private static let direction = """
@@ -488,11 +564,68 @@ enum VoiceMaker {
         ("21m00Tcm4TlvDq8ikWAM", "Rachel · classic"),
     ].map { VoiceOption(id: $0.0, name: $0.1) }
 
-    static func eleven(_ text: String, voice: String, key: String) async -> Data? {
-        let id = voice.isEmpty ? "nPczCjzI2devNBz1zQrb" : voice
+    static let defaultElevenVoice = "nPczCjzI2devNBz1zQrb"
+    /// names of the voices on your account (filled in by Settings), for friendlier messages
+    static var elevenNames: [String: String] = [:]
+    /// "ElevenLabs · Brian": what read the last line
+    static var lastVoiceLabel: String?
+
+    static func voiceName(_ id: String) -> String {
+        if let n = elevenNames[id] { return n }
+        if let p = elevenPicks.first(where: { $0.id == id }) { return p.name.components(separatedBy: " · ").first ?? p.name }
+        return "your voice"
+    }
+
+    /// A voice ID out of whatever was pasted: the ID itself, or a link to the voice on elevenlabs.io.
+    static func voiceId(from pasted: String) -> String {
+        let s = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard s.contains("/") || s.contains("=") || s.contains(" ") else { return s }
+        if let c = URLComponents(string: s), let v = c.queryItems?.first(where: { $0.name.lowercased().contains("voice") })?.value, !v.isEmpty {
+            return v
+        }
+        // voice IDs are 20 letters and digits: take the last one in the link
+        let tokens = s.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        return tokens.last(where: { $0.count == 20 && $0.contains(where: \.isNumber) && $0.contains(where: \.isLetter) }) ?? s
+    }
+
+    private struct Reply {
+        var data: Data?
+        var status: Int
+        var code: String
+        var message: String
+    }
+
+    private static func send(_ r: URLRequest) async -> Reply {
+        do {
+            let (d, res) = try await URLSession.shared.data(for: r)
+            let status = (res as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 200 { return Reply(data: d, status: 200, code: "", message: "") }
+            var code = "", message = String(data: d.prefix(300), encoding: .utf8) ?? ""
+            if let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                if let det = j["detail"] as? [String: Any] {
+                    code = det["status"] as? String ?? det["code"] as? String ?? ""
+                    message = det["message"] as? String ?? message
+                } else if let det = j["detail"] as? String {
+                    message = det
+                } else if let m = j["message"] as? String {
+                    message = m
+                }
+            }
+            return Reply(data: nil, status: status, code: code, message: message)
+        } catch {
+            return Reply(data: nil, status: 0, code: "network", message: error.localizedDescription)
+        }
+    }
+
+    /// The line in your ElevenLabs voice. If your plan can't use that voice (Voice Library voices need a paid plan
+    /// to be used from apps) or that model, it falls back to what it can, and says why in Settings.
+    /// `exact` is false when a stand-in voice read it.
+    static func eleven(_ text: String, voice: String, key: String) async -> (data: Data, exact: Bool)? {
+        let chosen = voice.isEmpty ? defaultElevenVoice : voiceId(from: voice)
         let s = Settings.shared
+        let model = s.elevenModel
         let (stability, style, speed) = s.voiceDelivery.knobs
-        func ask(_ model: ElevenModel) async -> Data? {
+        func ask(_ model: ElevenModel, _ id: String) async -> Reply {
             var vs: [String: Any] = ["similarity_boost": 0.8, "use_speaker_boost": true, "speed": speed]
             if model == .v3 {
                 // v3 only takes three stability steps: creative, natural, robust
@@ -501,13 +634,74 @@ enum VoiceMaker {
                 vs["stability"] = stability
                 vs["style"] = style
             }
-            return await ok(post("https://api.elevenlabs.io/v1/text-to-speech/\(id)?output_format=mp3_44100_128",
-                                 headers: ["xi-api-key": key],
-                                 body: ["text": text, "model_id": model.rawValue, "voice_settings": vs], timeout: 30))
+            var r = await send(post("https://api.elevenlabs.io/v1/text-to-speech/\(id)?output_format=mp3_44100_128",
+                                    headers: ["xi-api-key": key],
+                                    body: ["text": text, "model_id": model.rawValue, "voice_settings": vs], timeout: 15))
+            if r.status == 429 && r.code != "quota_exceeded" {
+                // busy (the free plan allows few at once): one more go in a moment
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                r = await send(post("https://api.elevenlabs.io/v1/text-to-speech/\(id)?output_format=mp3_44100_128",
+                                    headers: ["xi-api-key": key],
+                                    body: ["text": text, "model_id": model.rawValue, "voice_settings": vs], timeout: 15))
+            }
+            return r
         }
-        if let d = await ask(s.elevenModel) { return d }
-        // a model your plan or voice can't use: the most natural one instead
-        return s.elevenModel == .multilingual ? nil : await ask(.multilingual)
+        func done(_ d: Data, _ id: String, _ m: ElevenModel, problem: String?) async -> (data: Data, exact: Bool) {
+            lastVoiceLabel = "ElevenLabs · \(voiceName(id))"
+            await MainActor.run { VoiceStatus.shared.report(problem) }
+            return (d, id == chosen)
+        }
+
+        let first = await ask(model, chosen)
+        if let d = first.data { return await done(d, chosen, model, problem: nil) }
+        let lower = (first.code + " " + first.message).lowercased()
+
+        // problems no other voice or model will fix
+        if lower.contains("quota") || lower.contains("credits") {
+            await MainActor.run { VoiceStatus.shared.report("You're out of ElevenLabs credits for this month. The iPhone voice is filling in.") }
+            return nil
+        }
+        if first.status == 401 && !lower.contains("library") && !lower.contains("voice") {
+            let msg = lower.contains("permission")
+                ? "Your ElevenLabs key isn't allowed to make speech. On elevenlabs.io › API keys, give it Text to Speech access (and Voices read)."
+                : "ElevenLabs didn't accept the key. Paste it again in Settings › DJ voice."
+            await MainActor.run { VoiceStatus.shared.report(msg) }
+            return nil
+        }
+        if first.status == 0 {
+            await MainActor.run { VoiceStatus.shared.report("Couldn't reach ElevenLabs (\(first.message)).") }
+            return nil
+        }
+
+        // the voice itself is the problem: a Voice Library voice on the free plan, or one that's gone
+        let voiceProblem = first.status == 402 || first.status == 404 || lower.contains("library") || lower.contains("voice_not_found")
+            || lower.contains("upgrade") || lower.contains("subscription") || lower.contains("free users")
+        if !voiceProblem, model != .multilingual {
+            let r = await ask(.multilingual, chosen)
+            if let d = r.data {
+                return await done(d, chosen, .multilingual, problem: "Your plan can't use \(model.title) with this voice, so Multilingual is reading instead.")
+            }
+        }
+        if chosen != defaultElevenVoice {
+            let name = voiceName(chosen)
+            let why: String
+            if first.status == 404 || lower.contains("not_found") || lower.contains("not found") {
+                why = "ElevenLabs couldn't find \(name) (check the voice ID)."
+            } else if first.status == 402 || lower.contains("library") || lower.contains("free users") || lower.contains("upgrade") || lower.contains("subscription") {
+                why = "\(name) is a Voice Library voice, and on the free plan ElevenLabs only lets apps use its own voices (the list above)."
+            } else {
+                why = "ElevenLabs wouldn't use \(name): \(first.message)"
+            }
+            let r = await ask(model, defaultElevenVoice)
+            if let d = r.data { return await done(d, defaultElevenVoice, model, problem: why + " Brian is filling in.") }
+            let r2 = model == .multilingual ? r : await ask(.multilingual, defaultElevenVoice)
+            if let d = r2.data { return await done(d, defaultElevenVoice, .multilingual, problem: why + " Brian is filling in.") }
+            await MainActor.run { VoiceStatus.shared.report(why) }
+            return nil
+        }
+        let detail = first.message.isEmpty ? "error \(first.status)" : first.message
+        await MainActor.run { VoiceStatus.shared.report("ElevenLabs said: \(detail)") }
+        return nil
     }
 
     /// characters left this month on your ElevenLabs plan (needs a key allowed to read your account)
@@ -526,10 +720,14 @@ enum VoiceMaker {
         var r = URLRequest(url: URL(string: "https://api.elevenlabs.io/v1/voices")!, timeoutInterval: 15)
         r.setValue(key, forHTTPHeaderField: "xi-api-key")
         guard let d = await ok(r), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [] }
-        return (j["voices"] as? [[String: Any]] ?? []).compactMap { v in
+        let list: [VoiceOption] = (j["voices"] as? [[String: Any]] ?? []).compactMap { v in
             guard let id = v["voice_id"] as? String, let name = v["name"] as? String else { return nil }
-            return VoiceOption(id: id, name: name)
+            let cat = v["category"] as? String ?? ""
+            // anything that isn't ElevenLabs' own (premade) voice needs a paid plan to be used from apps
+            return VoiceOption(id: id, name: cat == "premade" || cat.isEmpty ? name : "\(name) · \(cat)")
         }
+        for v in list { elevenNames[v.id] = v.name.components(separatedBy: " · ").first ?? v.name }
+        return list
     }
 
     /// OpenRouter's audio models answer with speech (streamed 16-bit PCM, 24 kHz). Experimental:
