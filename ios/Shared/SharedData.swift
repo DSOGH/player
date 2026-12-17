@@ -5,21 +5,53 @@ import Foundation
 enum SharedBox {
     static let defaultGroup = "group.com.dsogh.player"
 
-    /// AltStore / SideStore give the app group a new name when they sign the app, and leave the real one in
-    /// Info.plist (ALTAppGroups). A widget looks in its own Info.plist, then in the app's.
+    /// AltStore / SideStore give the app group a new name when they sign the app (SideStore: the name plus your
+    /// team ID). Old AltStore leaves it in Info.plist (ALTAppGroups); SideStore only puts it in the signing profile.
+    /// So: look in both, for the widget and for the app around it, then guess from the team ID.
     static var groupIds: [String] {
         var ids: [String] = []
-        if let g = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] { ids += g }
-        let appURL = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
-        if appURL.pathExtension == "app", let info = NSDictionary(contentsOf: appURL.appendingPathComponent("Info.plist")),
-           let g = info["ALTAppGroups"] as? [String] { ids += g }
+        let own = Bundle.main.bundleURL
+        let appURL = own.deletingLastPathComponent().deletingLastPathComponent()
+        let bundles = appURL.pathExtension == "app" ? [own, appURL] : [own]
+        var teams: [String] = []
+        for b in bundles {
+            if let info = NSDictionary(contentsOf: b.appendingPathComponent("Info.plist")) {
+                if let g = info["ALTAppGroups"] as? [String] { ids += g }
+                if let bid = info["CFBundleIdentifier"] as? String, b == appURL || appURL.pathExtension != "app" {
+                    ids.append("group." + bid)
+                }
+            }
+            let p = profile(b)
+            ids += p.groups
+            teams += p.teams
+        }
+        if let bid = Bundle.main.bundleIdentifier, appURL.pathExtension != "app" { ids.append("group." + bid) }
+        for t in teams { ids.append(defaultGroup + "." + t) }
         ids.append(defaultGroup)
-        return ids
+        var seen = Set<String>()
+        return ids.filter { !$0.contains("*") && seen.insert($0).inserted }
     }
+
+    /// the app groups and team in a bundle's embedded.mobileprovision
+    private static func profile(_ bundle: URL) -> (groups: [String], teams: [String]) {
+        guard let d = try? Data(contentsOf: bundle.appendingPathComponent("embedded.mobileprovision")),
+              let s = d.range(of: Data("<?xml".utf8)),
+              let e = d.range(of: Data("</plist>".utf8), in: s.lowerBound..<d.endIndex),
+              let p = try? PropertyListSerialization.propertyList(from: d.subdata(in: s.lowerBound..<e.upperBound), format: nil) as? [String: Any]
+        else { return ([], []) }
+        let ent = p["Entitlements"] as? [String: Any]
+        return ((ent?["com.apple.security.application-groups"] as? [String]) ?? [], (p["TeamIdentifier"] as? [String]) ?? [])
+    }
+
+    /// which group is in use (for the Siri & Shortcuts page)
+    static var groupInUse: String?
 
     static let dir: URL? = {
         for id in groupIds {
-            if let u = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id) { return u }
+            if let u = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id) {
+                groupInUse = id
+                return u
+            }
         }
         return nil
     }()

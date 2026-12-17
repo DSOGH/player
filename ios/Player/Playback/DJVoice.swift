@@ -1,4 +1,5 @@
 import AVFoundation
+import UIKit
 import CryptoKit
 import Security
 
@@ -136,9 +137,16 @@ final class DJVoice: NSObject {
         var intro: Bool
     }
 
+    /// the chosen iPhone voice, kept from when the app was open
+    private var heldVoice: AVSpeechSynthesisVoice?
+
     override init() {
         super.init()
         synth.delegate = self
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.holdVoice() }
+        }
+        holdVoice()
     }
 
     var isTalking: Bool { synth.isSpeaking || audio?.isPlaying == true }
@@ -324,8 +332,20 @@ final class DJVoice: NSObject {
 
     /// the best voice on the phone: Premium > Enhanced > default, the one chosen in Settings if any
     var systemVoice: AVSpeechSynthesisVoice? {
-        if let id = settings.systemVoiceId, let v = AVSpeechSynthesisVoice(identifier: id) { return v }
+        if let id = settings.systemVoiceId {
+            if let v = heldVoice, v.identifier == id { return v }
+            if let v = AVSpeechSynthesisVoice(identifier: id) ?? AVSpeechSynthesisVoice.speechVoices().first(where: { $0.identifier == id }) {
+                heldVoice = v
+                return v
+            }
+        }
         return Self.bestSystemVoices().first ?? AVSpeechSynthesisVoice(language: "en-US")
+    }
+
+    /// looks the chosen voice up while the app is open (a Personal Voice isn't always handed out in the background)
+    func holdVoice() {
+        heldVoice = nil
+        _ = systemVoice
     }
 
     static func bestSystemVoices() -> [AVSpeechSynthesisVoice] {

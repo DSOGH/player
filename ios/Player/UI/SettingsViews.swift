@@ -728,7 +728,7 @@ struct SiriSettingsPage: View {
                 }
                 LabeledContent("Installed as", value: Bundle.main.bundleIdentifier ?? "?")
                     .textSelection(.enabled)
-                LabeledContent("Widget sharing", value: SharedBox.available ? "Working" : "Off")
+                LabeledContent("Widget sharing", value: SharedBox.available ? "Working (\(SharedBox.groupInUse ?? ""))" : "Off")
                 LabeledContent("Version", value: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "?")
             } header: {
                 Text("Details")
