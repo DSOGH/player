@@ -59,7 +59,9 @@ final class WidgetBridge {
         s.showNext = st.widgetNext
         s.quick = st.widgetQuick
         // while music plays Player is awake; after a pause, for a while; the widget's buttons work in place till then
-        if p.isPlaying {
+        if !st.widgetKeepAwake {
+            s.awakeUntil = nil      // buttons open Player and do it there
+        } else if p.isPlaying {
             s.awakeUntil = Date().addingTimeInterval(3 * 3600).timeIntervalSince1970
         } else {
             s.awakeUntil = p.awakeUntil?.timeIntervalSince1970

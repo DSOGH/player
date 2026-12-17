@@ -858,11 +858,11 @@ struct WidgetSettingsPage: View {
                 }
                 Toggle("Play / skip buttons", isOn: $settings.widgetButtons)
                 Toggle("Show the next mix", isOn: $settings.widgetNext)
-                Toggle("Buttons work without opening Player", isOn: $settings.widgetKeepAwake)
+                Toggle("Try buttons without opening Player", isOn: $settings.widgetKeepAwake)
             } header: {
                 Text("Now Playing")
             } footer: {
-                Text("While music plays, and for 30 minutes after you pause, the widget's buttons work right on the Home Screen. Player stays quietly awake for that half hour after a pause (a little battery). After that, a button opens Player.")
+                Text("Off: a widget button opens Player and does it (pause, skip, play a playlist…). On: buttons try to work right on the Home Screen, but iOS only allows that if it runs Player's actions. If Player doesn't show up in the Shortcuts app, it won't, and buttons will do nothing, so leave this off.")
             }
             .listRowBackground(Theme.card)
             Section {
