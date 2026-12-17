@@ -282,7 +282,7 @@ struct ToastView: View {
             .overlay(Capsule().stroke(.white.opacity(0.1)))
             .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
             .padding(.top, 6)
-            .transition(.move(edge: .top).combined(with: .opacity))
+            .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.85, anchor: .top)))
             .allowsHitTesting(false)
     }
 }

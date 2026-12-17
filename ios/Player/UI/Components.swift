@@ -289,26 +289,45 @@ struct MiniPlayer: View {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     ArtworkView(thumb: t.thumb, size: 120, corner: 6).frame(width: 44, height: 44)
+                        .scaleEffect(player.isPlaying ? 1 : 0.9)
+                        .id(t.id)
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
                     VStack(alignment: .leading, spacing: 1) {
                         Text(t.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            .id("t" + t.id)
+                            .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
                         if let m = player.mixing {
                             Label(m.title, systemImage: m.icon).font(.caption).foregroundStyle(Theme.accent).lineLimit(1)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
                         } else {
                             Text(t.artist).font(.caption).foregroundStyle(Theme.text2).lineLimit(1)
+                                .transition(.move(edge: .top).combined(with: .opacity))
                         }
                     }
+                    .clipped()
                     Spacer()
+                    if Settings.shared.miniPrev {
+                        Button { player.previous() } label: {
+                            Image(systemName: "backward.fill").font(.title3).frame(width: 32, height: 36)
+                        }
+                        .buttonStyle(PressableStyle(scale: 0.8))
+                    }
                     if player.isLoading {
                         ProgressView().frame(width: 36)
                     } else {
                         Button { player.togglePlay() } label: {
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title2).frame(width: 36, height: 36)
+                            PlayPauseIcon(playing: player.isPlaying, size: 22).frame(width: 36, height: 36)
                         }
+                        .buttonStyle(PressableStyle(scale: 0.8))
                     }
                     Button { player.next() } label: {
                         Image(systemName: "forward.fill").font(.title3).frame(width: 36, height: 36)
                     }
+                    .buttonStyle(PressableStyle(scale: 0.8))
                 }
+                .animation(.spring(response: 0.45, dampingFraction: 0.82), value: t.id)
+                .animation(.spring(response: 0.4, dampingFraction: 0.8), value: player.mixing?.title)
+                .animation(.spring(response: 0.35, dampingFraction: 0.7), value: player.isPlaying)
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -338,8 +357,9 @@ struct MiniProgress: View {
     @EnvironmentObject var clock: PlaybackClock
     var body: some View {
         GeometryReader { g in
-            Capsule().fill(Theme.accent)
+            Capsule().fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing))
                 .frame(width: g.size.width * CGFloat(duration > 0 ? min(1, clock.position / duration) : 0), height: 2)
+                .animation(.linear(duration: 0.1), value: clock.position)
         }
         .frame(height: 2)
     }

@@ -1,0 +1,617 @@
+import AVFoundation
+import SwiftUI
+
+/// Settings, iPhone-style: your profile on top, then a page for each part of the app
+struct SettingsView: View {
+    @EnvironmentObject var app: AppModel
+    @EnvironmentObject var settings: Settings
+    @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var profiles: ProfileStore
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var downloads = DownloadStore.shared
+    @State private var accentAtOpen: AccentChoice?
+
+    var body: some View {
+        List {
+            if let p = profiles.active {
+                Section {
+                    NavigationLink { ProfileSettingsPage() } label: {
+                        HStack(spacing: 14) {
+                            ProfileAvatar(profile: p, size: 58)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(p.name).font(.title3.weight(.semibold))
+                                Text(cloudLine).font(.caption).foregroundStyle(Theme.text2).lineLimit(2)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+                .listRowBackground(Theme.card)
+            }
+
+            Section {
+                row("Playback", "play.fill", .red, value: settings.transition.title) { PlaybackSettingsPage() }
+                row("DJ", "dial.medium.fill", .purple, value: settings.djStyle.title) { DJSettingsPage() }
+                row("DJ voice", "waveform", .pink, value: settings.voice == .off ? "Off" : settings.voiceEngine.title.components(separatedBy: " (").first) {
+                    VoiceSettingsView()
+                }
+                row("Sound & EQ", "slider.vertical.3", .orange, value: settings.eqOn ? "EQ on" : nil) { SoundSettingsPage() }
+            }
+            .listRowBackground(Theme.card)
+
+            Section {
+                row("Appearance", "paintbrush.fill", .blue, value: settings.playerStyle.title.components(separatedBy: " (").first) { AppearanceSettingsPage() }
+                row("Downloads", "arrow.down.circle.fill", .green, value: downloads.offlineMode ? "Offline mode" : "\(downloads.done.count) songs") {
+                    DownloadSettingsPage()
+                }
+                row("Notifications", "bell.badge.fill", .red, value: settings.notifyMessages ? "On" : "Off") { NotificationSettingsPage() }
+                row("Friends", "person.2.fill", .teal, value: nil) { FriendSettingsPage() }
+            }
+            .listRowBackground(Theme.card)
+
+            Section {
+                row("Screens & car", "car.fill", .gray, value: nil) { ScreenSettingsPage() }
+                row("Plex & library", "server.rack", .yellow, value: app.account?.server?.name) { PlexSettingsPage() }
+                row("Storage", "internaldrive.fill", .gray, value: nil) { StorageSettingsPage() }
+                row("About", "info.circle.fill", .blue, value: version) { AboutPage() }
+            }
+            .listRowBackground(Theme.card)
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.bg)
+        .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .onAppear { if accentAtOpen == nil { accentAtOpen = settings.accent } }
+        .onDisappear {
+            // a new highlight color: every screen redraws in it
+            if let a = accentAtOpen, a != settings.accent { app.themeStamp += 1 }
+        }
+    }
+
+    private var version: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+    }
+
+    private var cloudLine: String {
+        if let e = profiles.cloudError { return e }
+        if profiles.cloudBusy { return "Saving to Plex…" }
+        if let d = profiles.lastSaved { return "Saved to Plex \(d.formatted(.relative(presentation: .named)))" }
+        return settings.cloudSync ? "Kept on your Plex server" : "Only on this iPhone"
+    }
+
+    private func row<D: View>(_ title: String, _ icon: String, _ color: Color, value: String?, @ViewBuilder _ dest: @escaping () -> D) -> some View {
+        NavigationLink { dest() } label: {
+            HStack(spacing: 12) {
+                SettingsIcon(icon: icon, color: color)
+                Text(title)
+                Spacer()
+                if let value { Text(value).foregroundStyle(Theme.text2).lineLimit(1) }
+            }
+        }
+    }
+}
+
+/// the little colored square in front of each settings row
+struct SettingsIcon: View {
+    let icon: String
+    let color: Color
+    var body: some View {
+        Image(systemName: icon)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 29, height: 29)
+            .background(color.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+}
+
+/// a settings page: dark form, title
+private struct Page<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+    var body: some View {
+        Form { content }
+            .scrollContentBackground(.hidden)
+            .background(Theme.bg)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - pages
+
+struct PlaybackSettingsPage: View {
+    @EnvironmentObject var settings: Settings
+    var body: some View {
+        Page(title: "Playback") {
+            Section {
+                Picker("Between songs", selection: $settings.transition) {
+                    ForEach(TransitionMode.allCases) { Label($0.title, systemImage: $0.icon).tag($0) }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } header: {
+                Text("Between songs")
+            } footer: {
+                Text("DJ Mix blends songs like a DJ would. Crossfade fades one into the next. Gapless plays them straight through.")
+            }
+            .listRowBackground(Theme.card)
+            if settings.transition == .crossfade {
+                Section {
+                    VStack(alignment: .leading) {
+                        Text("Crossfade: \(Int(settings.crossfadeSeconds)) seconds")
+                        Slider(value: $settings.crossfadeSeconds, in: 1...15, step: 1)
+                    }
+                }
+                .listRowBackground(Theme.card)
+            }
+            Section {
+                Toggle("Trim silence between songs", isOn: $settings.skipSilence)
+                Toggle("Keep albums gapless", isOn: $settings.gaplessAlbums)
+                Toggle("Keep playing similar music", isOn: $settings.autoplay)
+            } footer: {
+                Text("When your queue ends, the DJ keeps going with songs that fit.")
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                Toggle("Report plays to Plex", isOn: $settings.reportPlays)
+            } footer: {
+                Text("Plex counts plays and shows what’s playing on your server.")
+            }
+            .listRowBackground(Theme.card)
+        }
+    }
+}
+
+struct DJSettingsPage: View {
+    @EnvironmentObject var settings: Settings
+    @EnvironmentObject var library: LibraryStore
+    var body: some View {
+        Page(title: "DJ") {
+            Section {
+                Picker("Style", selection: $settings.djStyle) {
+                    ForEach(DJStyle.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Text(settings.djStyle.blurb).font(.caption).foregroundStyle(Theme.text2)
+            } header: { Text("Mixing style") }
+            .listRowBackground(Theme.card)
+            Section {
+                Toggle("Beat-match", isOn: $settings.beatMatch)
+                if settings.beatMatch {
+                    VStack(alignment: .leading) {
+                        Text("Change tempo by up to \(Int(settings.maxTempoChange))%")
+                        Slider(value: $settings.maxTempoChange, in: 2...12, step: 1)
+                    }
+                }
+                Toggle("Key lock", isOn: $settings.keyLock)
+            } footer: {
+                Text(settings.keyLock
+                     ? "Keeps each song’s key when the tempo changes. Costs a little sound quality during mixes."
+                     : "Tempo changes work like a turntable (cleanest sound). A few percent of pitch change is barely noticeable.")
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                VStack(alignment: .leading) {
+                    Text("Mix now lets the song play \(Int(settings.mixNowLead)) more seconds")
+                    Slider(value: $settings.mixNowLead, in: 2...16, step: 1)
+                }
+            } footer: {
+                Text("Then it mixes on the next bar line. Press Mix now again while it waits to go straight away.")
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                Toggle("Stay in the same kind of music", isOn: $settings.genreLock)
+                Toggle("Learn from songs I skip", isOn: $settings.learnSkips)
+            } header: {
+                Text("Picking songs")
+            } footer: {
+                Text("With the first on, the DJ’s picks stay in one lane — no rock after rap. Songs you skip early stay away for the rest of that listening session (not for ever), and an artist you skip twice sits out too.")
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                LabeledContent("Hidden from the DJ", value: "\(library.user.hidden.count) songs")
+                if !library.user.hidden.isEmpty {
+                    Button("Let the DJ play them again") { library.unhideAll() }
+                }
+            } footer: {
+                Text("Long-press any song › Hide from DJ & radio. You can still play hidden songs yourself.")
+            }
+            .listRowBackground(Theme.card)
+        }
+    }
+}
+
+struct SoundSettingsPage: View {
+    @EnvironmentObject var settings: Settings
+    var body: some View {
+        Page(title: "Sound & EQ") {
+            Section {
+                Toggle("Volume leveling", isOn: $settings.leveling)
+            } footer: {
+                Text("Every song plays at about the same loudness, so mixes stay even.")
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                Toggle("Equalizer", isOn: $settings.eqOn)
+                if settings.eqOn {
+                    Picker("Preset", selection: Binding(get: {
+                        EQPreset.all.first { $0.gains == settings.eqGains }?.name ?? "Custom"
+                    }, set: { name in
+                        if let p = EQPreset.all.first(where: { $0.name == name }) {
+                            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { settings.eqGains = p.gains }
+                        }
+                    })) {
+                        ForEach(EQPreset.all) { Text($0.name).tag($0.name) }
+                        if !EQPreset.all.contains(where: { $0.gains == settings.eqGains }) { Text("Custom").tag("Custom") }
+                    }
+                    EQSliders()
+                }
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                VStack(alignment: .leading) {
+                    Text("Music under the DJ’s voice: \(Int(settings.voiceDuck * 100))%")
+                    Slider(value: $settings.voiceDuck, in: 0.1...0.8, step: 0.05)
+                }
+            }
+            .listRowBackground(Theme.card)
+        }
+    }
+}
+
+struct AppearanceSettingsPage: View {
+    @EnvironmentObject var settings: Settings
+    @EnvironmentObject var player: PlayerController
+    var body: some View {
+        Page(title: "Appearance") {
+            Section {
+                HStack(spacing: 12) {
+                    ForEach(PlayerStyle.allCases) { s in
+                        Button {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { settings.playerStyle = s }
+                        } label: {
+                            VStack(spacing: 8) {
+                                StylePreview(style: s)
+                                    .frame(height: 150)
+                                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(settings.playerStyle == s ? Theme.accent : .white.opacity(0.1), lineWidth: 2.5))
+                                    .scaleEffect(settings.playerStyle == s ? 1 : 0.95)
+                                Text(s.title).font(.footnote.weight(.semibold))
+                                    .foregroundStyle(settings.playerStyle == s ? .white : Theme.text2)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 6)
+            } header: {
+                Text("Player")
+            } footer: {
+                Text("Classic is the website’s player: a DJ Mix button, and the next mix sliding in underneath with “Hear it”.")
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 14) {
+                    ForEach(AccentChoice.allCases) { a in
+                        Button {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { settings.accent = a }
+                        } label: {
+                            Circle().fill(a.color.gradient)
+                                .frame(width: 42, height: 42)
+                                .overlay(Circle().stroke(.white, lineWidth: settings.accent == a ? 3 : 0).padding(-4))
+                                .overlay { if settings.accent == a { Image(systemName: "checkmark").font(.footnote.weight(.heavy)) } }
+                        }
+                        .buttonStyle(PressableStyle(scale: 0.85))
+                    }
+                }
+                .padding(.vertical, 6)
+            } header: {
+                Text("Highlight color")
+            } footer: {
+                Text("Takes over the whole app when you close Settings.")
+            }
+            .listRowBackground(Theme.card)
+            Section("Now Playing") {
+                Toggle("Moving artwork background", isOn: $settings.animatedBackground)
+                Toggle("Artwork pulses with the beat", isOn: $settings.beatPulse)
+                Toggle("Artwork shrinks when paused", isOn: $settings.shrinkArtOnPause)
+                Toggle("Show the next mix", isOn: $settings.showNextMix)
+                Toggle("Lossless badge", isOn: $settings.showFormatBadge)
+                Toggle("Tempo and key", isOn: $settings.showBpm)
+            }
+            .listRowBackground(Theme.card)
+            Section("Mini player") {
+                Toggle("Previous button", isOn: $settings.miniPrev)
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                Toggle("Haptics", isOn: $settings.haptics)
+            } footer: {
+                Text("Little taps under your finger when you like, swipe or pick something.")
+            }
+            .listRowBackground(Theme.card)
+        }
+    }
+}
+
+/// a tiny drawing of each player style
+private struct StylePreview: View {
+    let style: PlayerStyle
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Theme.accent.opacity(0.55), Theme.bg], startPoint: .top, endPoint: .bottom)
+            VStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.35)).frame(width: 64, height: 64)
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Capsule().fill(.white).frame(width: style == .classic ? 52 : 44, height: style == .classic ? 6 : 5)
+                        Capsule().fill(.white.opacity(0.5)).frame(width: 34, height: 4)
+                    }
+                    Spacer()
+                    Circle().fill(.white.opacity(style == .classic ? 0.25 : 0)).frame(width: 14, height: 14)
+                        .overlay(Image(systemName: "heart").font(.system(size: 7)))
+                }
+                .padding(.horizontal, 12)
+                Capsule().fill(.white.opacity(0.3)).frame(height: 3).padding(.horizontal, 12)
+                HStack(spacing: style == .classic ? 9 : 14) {
+                    if style == .classic { Image(systemName: "shuffle") }
+                    Image(systemName: "backward.fill")
+                    Image(systemName: "play.fill").font(.system(size: 13))
+                    Image(systemName: "forward.fill")
+                    if style == .classic { Image(systemName: "repeat") }
+                }
+                .font(.system(size: 8))
+                if style == .classic {
+                    Capsule().fill(.white.opacity(0.22)).frame(width: 44, height: 12)
+                        .overlay(Text("✦ DJ Mix").font(.system(size: 6, weight: .bold)))
+                } else {
+                    Capsule().fill(Theme.accent).frame(width: 40, height: 10)
+                }
+            }
+            .foregroundStyle(.white)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+struct DownloadSettingsPage: View {
+    @ObservedObject private var downloads = DownloadStore.shared
+    var body: some View {
+        Page(title: "Downloads") {
+            Section {
+                NavigationLink { DownloadsView() } label: {
+                    LabeledContent("Downloaded", value: "\(downloads.done.count) songs · \(ByteCountFormatter.string(fromByteCount: downloads.bytes, countStyle: .file))")
+                }
+                Toggle("Offline mode", isOn: $downloads.offlineMode)
+            } footer: {
+                Text("Offline mode plays only your downloads, even with a connection — handy on a plane or to save data.")
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                Picker("Quality", selection: $downloads.original) {
+                    Text("Original (lossless when you have it)").tag(true)
+                    Text("High · 320 kbps MP3").tag(false)
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } header: {
+                Text("Download quality")
+            } footer: {
+                Text("Original files sound best; 320 kbps takes about a third of the space. Changing this only affects new downloads.")
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                Toggle("Download using cellular", isOn: $downloads.cellular)
+            }
+            .listRowBackground(Theme.card)
+        }
+        .task { await downloads.measure() }
+    }
+}
+
+struct NotificationSettingsPage: View {
+    @EnvironmentObject var settings: Settings
+    @ObservedObject private var notifier = Notifier.shared
+    var body: some View {
+        Page(title: "Notifications") {
+            if notifier.allowed == false {
+                Section {
+                    Button("Turn notifications on in iOS Settings") {
+                        if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
+                    }
+                } footer: {
+                    Text("Notifications for Player are switched off in iOS Settings.")
+                }
+                .listRowBackground(Theme.card)
+            } else if notifier.allowed == nil {
+                Section {
+                    Button("Allow notifications") { notifier.ask() }
+                }
+                .listRowBackground(Theme.card)
+            }
+            Section {
+                Toggle("Messages from friends", isOn: $settings.notifyMessages)
+                Toggle("Show what they said", isOn: $settings.notifyPreview).disabled(!settings.notifyMessages)
+                Toggle("When friends start listening", isOn: $settings.notifyFriends)
+            } footer: {
+                Text("Player checks for messages itself: right away while it’s open or playing music, and every so often in the background when iOS lets it (Background App Refresh must be on for Player).")
+            }
+            .listRowBackground(Theme.card)
+        }
+        .task { await notifier.refreshStatus() }
+        .onChange(of: settings.notifyMessages) { on in if on, notifier.allowed == nil { notifier.ask() } }
+        .onChange(of: settings.notifyFriends) { on in if on, notifier.allowed == nil { notifier.ask() } }
+    }
+}
+
+struct FriendSettingsPage: View {
+    @EnvironmentObject var settings: Settings
+    var body: some View {
+        Page(title: "Friends") {
+            Section {
+                Toggle("Show friends what I’m playing", isOn: $settings.shareNowPlaying)
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                TextField("Relay", text: $settings.friendRelay).autocorrectionDisabled().textInputAutocapitalization(.never).font(.footnote)
+            } header: {
+                Text("Relay")
+            } footer: {
+                Text("Messages are end-to-end encrypted and pass through a ntfy relay (ntfy.sh unless you change it — use the same one as the website).")
+            }
+            .listRowBackground(Theme.card)
+        }
+    }
+}
+
+struct ScreenSettingsPage: View {
+    @EnvironmentObject var settings: Settings
+    @EnvironmentObject var app: AppModel
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        Page(title: "Screens & car") {
+            Section {
+                Toggle("Side by side on big screens", isOn: $settings.splitLayout)
+                if settings.splitLayout {
+                    Toggle("Player first", isOn: $settings.splitSwap)
+                    VStack(alignment: .leading) {
+                        Text("Space for the fold: \(Int(settings.splitGap)) pt")
+                        Slider(value: $settings.splitGap, in: 0...60, step: 2)
+                    }
+                }
+            } footer: {
+                Text("On a foldable opened up (or an iPad) the library and the player sit side by side. iOS doesn’t tell apps where the fold is, so the split is in the middle — add space if the crease covers something.")
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                Toggle("Car mode when connected to a car", isOn: $settings.carModeAuto)
+                Button("Open Car mode") { app.showSettings = false; app.carMode = true }
+            } footer: {
+                Text("CarPlay: the Player-CarPlay.ipa build has a full CarPlay app (DJ, your music, Mix now). CarPlay only shows it when the app’s signature carries Apple’s CarPlay permission, which works with TrollStore; other sideloading tools remove it, and then Player shows up in CarPlay’s Now Playing.")
+            }
+            .listRowBackground(Theme.card)
+        }
+    }
+}
+
+struct PlexSettingsPage: View {
+    @EnvironmentObject var app: AppModel
+    @EnvironmentObject var library: LibraryStore
+    var body: some View {
+        Page(title: "Plex & library") {
+            Section {
+                if let a = app.account {
+                    LabeledContent("Signed in as", value: a.username)
+                    if let s = a.server { LabeledContent("Server", value: s.name) }
+                    if let b = a.base, let host = URL(string: b)?.host {
+                        LabeledContent("Address", value: host).font(.caption)
+                    }
+                }
+                LabeledContent("Songs", value: library.tracks.count.formatted())
+                LabeledContent("Albums", value: library.albums.count.formatted())
+                LabeledContent("Artists", value: library.artists.count.formatted())
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                Button(library.syncing ? "Syncing…" : "Sync library now") { Task { await app.refresh() } }
+                    .disabled(library.syncing)
+                Button("Change server") { app.showSettings = false; app.changeServer() }
+                Button("Sign out", role: .destructive) { app.showSettings = false; app.signOut() }
+            }
+            .listRowBackground(Theme.card)
+        }
+    }
+}
+
+struct StorageSettingsPage: View {
+    @EnvironmentObject var settings: Settings
+    @ObservedObject private var downloads = DownloadStore.shared
+    @State private var cacheSize: Int64 = 0
+    var body: some View {
+        Page(title: "Storage") {
+            Section {
+                LabeledContent("Downloads", value: ByteCountFormatter.string(fromByteCount: downloads.bytes, countStyle: .file))
+                LabeledContent("Recently played", value: ByteCountFormatter.string(fromByteCount: cacheSize, countStyle: .file))
+                Picker("Keep recent songs up to", selection: $settings.cacheLimitGB) {
+                    Text("1 GB").tag(1.0)
+                    Text("2 GB").tag(2.0)
+                    Text("5 GB").tag(5.0)
+                    Text("10 GB").tag(10.0)
+                }
+            } footer: {
+                Text("To mix, the DJ fetches each song before it plays. Recent ones stay so they start instantly; downloads are kept separately and never cleared.")
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                Button("Clear recently played songs") {
+                    Task {
+                        await TrackCache.shared.clear()
+                        cacheSize = await TrackCache.shared.sizeOnDisk()
+                    }
+                }
+                Button("Forget song analysis") { Task { await AnalysisStore.shared.clear() } }
+            } footer: {
+                Text("Analysis (tempo, key, where songs start and end) is measured again as songs play.")
+            }
+            .listRowBackground(Theme.card)
+        }
+        .task {
+            cacheSize = await TrackCache.shared.sizeOnDisk()
+            await downloads.measure()
+        }
+    }
+}
+
+struct ProfileSettingsPage: View {
+    @EnvironmentObject var settings: Settings
+    @EnvironmentObject var profiles: ProfileStore
+    @EnvironmentObject var app: AppModel
+    @State private var editing = false
+    var body: some View {
+        Page(title: "Profile") {
+            if let p = profiles.active {
+                Section {
+                    HStack {
+                        Spacer()
+                        VStack(spacing: 10) {
+                            ProfileAvatar(profile: p, size: 96)
+                            Text(p.name).font(.title2.bold())
+                            Button("Edit name & photo") { editing = true }.font(.subheadline.weight(.semibold))
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 8)
+                }
+                .listRowBackground(Color.clear)
+                .sheet(isPresented: $editing) { ProfileEditor(profile: p, suggestedName: "") }
+            }
+            Section {
+                Toggle("Keep profiles on Plex", isOn: $settings.cloudSync)
+                Button(profiles.cloudBusy ? "Saving…" : "Sync profile now") { Task { await profiles.sync() } }
+                    .disabled(profiles.cloudBusy)
+                Button("Switch profile") { app.showSettings = false; profiles.switchProfile() }
+            } footer: {
+                Text("Likes, your playlists and friends are kept in a playlist called “Player sync” on your Plex server, the same place the Player website keeps them — so you can sign in to your profile on your PC too.")
+            }
+            .listRowBackground(Theme.card)
+        }
+    }
+}
+
+struct AboutPage: View {
+    var body: some View {
+        Page(title: "About") {
+            Section {
+                LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
+                LabeledContent("Build", value: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                Link("The Player website", destination: URL(string: FriendsService.site)!)
+            } footer: {
+                Text("Player for iPhone: your Plex library with a DJ that mixes. API keys you add live only in this iPhone’s Keychain.")
+            }
+            .listRowBackground(Theme.card)
+        }
+    }
+}
