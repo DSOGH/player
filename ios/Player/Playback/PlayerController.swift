@@ -344,7 +344,7 @@ final class PlayerController: ObservableObject {
                     engine.volume = 1
                     d.play()
                     isPlaying = true
-                    library.addHistory(t); AppModel.shared.profiles.friends.shareNowPlaying(t)
+                    library.addHistory(t); AppModel.shared.profiles.friends.shareNowPlaying(t); songStarted()
                     if mixCount == 0 { voice.intro(t, mode: settings.voice) }
                 }
                 updateNowPlaying()
@@ -591,6 +591,37 @@ final class PlayerController: ObservableObject {
     }
 
     /// the next song becomes "now playing"
+    // MARK: - deleting played songs
+
+    private var songsSinceCleanup = 0
+    private var cleanupTask: Task<Void, Never>?
+
+    /// a new song is playing: every song (or every 2, per Settings › Storage) delete the ones already played
+    private func songStarted() {
+        let every = settings.songCleanup.every
+        guard every > 0 else { return }
+        songsSinceCleanup += 1
+        guard songsSinceCleanup >= every else { return }
+        songsSinceCleanup = 0
+        cleanupTask?.cancel()
+        // give the song going out a moment to finish fading
+        cleanupTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 25_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.deletePlayedSongs()
+        }
+    }
+
+    /// Delete played songs from the phone, keeping the one on, the next one and anything mid-mix.
+    func deletePlayedSongs() {
+        var keep = Set<String>()
+        if let c = current { keep.insert(c.id) }
+        if let n = nextTrack { keep.insert(n.id) }
+        if let p = preparedFor { keep.insert(p) }
+        for d in engine.decks where d.isPlaying { if let id = d.track?.id { keep.insert(id) } }
+        Task { await TrackCache.shared.keepOnly(keep) }
+    }
+
     private func handover(_ m: ActiveMix) {
         m.handedOver = true
         previousTrack = current
@@ -613,7 +644,7 @@ final class PlayerController: ObservableObject {
         preparedFor = nil
         scrobbled = false
         playedSeconds = 0
-        if let t = current { library.addHistory(t); AppModel.shared.profiles.friends.shareNowPlaying(t) }
+        if let t = current { library.addHistory(t); AppModel.shared.profiles.friends.shareNowPlaying(t); songStarted() }
         updateNowPlaying()
         saveQueue()
         if sleepAfterSong {
@@ -714,7 +745,7 @@ final class PlayerController: ObservableObject {
             playedSeconds = 0
             mixCount += 1
             if let t = current {
-                library.addHistory(t); AppModel.shared.profiles.friends.shareNowPlaying(t)
+                library.addHistory(t); AppModel.shared.profiles.friends.shareNowPlaying(t); songStarted()
                 voice.afterMix(from: previousTrack, to: t, plan: nil, analysis: deck.analysis, mode: settings.voice)
             }
             updateNowPlaying()

@@ -35,6 +35,11 @@ struct PlayerApp: App {
             case .background:
                 app.profiles.pushNow()
                 Notifier.scheduleRefresh()
+                // put away with nothing playing counts as closed: clear played songs
+                // (the songs loaded on the decks stay playable, they're already open)
+                if Settings.shared.cleanOnClose, !app.player.isPlaying {
+                    TrackCache.wipeStreamed()
+                }
             case .active:
                 Task { await app.profiles.pull() }
                 app.player.checkCar()
@@ -50,7 +55,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         Notifier.register()
         Notifier.shared.start()
+        // iOS often closes the app without telling it: clear what the last run played
+        if Settings.shared.cleanOnClose { TrackCache.wipeStreamed(before: Date()) }
         return true
+    }
+
+    func applicationWillTerminate(_ application: UIApplication) {
+        if Settings.shared.cleanOnClose { TrackCache.wipeStreamed() }
     }
 
     /// a normal phone stays upright (except in Car mode); an unfolded / big screen turns any way

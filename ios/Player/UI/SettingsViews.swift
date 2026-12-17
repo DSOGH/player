@@ -531,15 +531,21 @@ struct StorageSettingsPage: View {
         Page(title: "Storage") {
             Section {
                 LabeledContent("Downloads", value: ByteCountFormatter.string(fromByteCount: downloads.bytes, countStyle: .file))
-                LabeledContent("Recently played", value: ByteCountFormatter.string(fromByteCount: cacheSize, countStyle: .file))
-                Picker("Keep recent songs up to", selection: $settings.cacheLimitGB) {
-                    Text("1 GB").tag(1.0)
-                    Text("2 GB").tag(2.0)
-                    Text("5 GB").tag(5.0)
-                    Text("10 GB").tag(10.0)
+                LabeledContent("Played songs", value: ByteCountFormatter.string(fromByteCount: cacheSize, countStyle: .file))
+                Picker("Delete played songs", selection: $settings.songCleanup) {
+                    ForEach(SongCleanup.allCases) { Text($0.title).tag($0) }
                 }
+                if settings.songCleanup == .keepRecent {
+                    Picker("Keep up to", selection: $settings.cacheLimitGB) {
+                        Text("1 GB").tag(1.0)
+                        Text("2 GB").tag(2.0)
+                        Text("5 GB").tag(5.0)
+                        Text("10 GB").tag(10.0)
+                    }
+                }
+                Toggle("Delete them when I close the app", isOn: $settings.cleanOnClose)
             } footer: {
-                Text("To mix, the DJ fetches each song before it plays. Recent ones stay so they start instantly; downloads are kept separately and never cleared.")
+                Text("To mix, the DJ fetches each song (and the next one) before it plays. Played ones are deleted as you go; the song that's on and the next one always stay. Downloads are kept separately and never deleted.")
             }
             .listRowBackground(Theme.card)
             Section {

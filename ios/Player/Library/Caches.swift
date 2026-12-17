@@ -9,7 +9,9 @@ actor TrackCache {
     static let shared = TrackCache()
 
     private var inflight: [String: Task<URL, Error>] = [:]
-    private let dir: URL = {
+    private let dir = TrackCache.streamDir
+    /// songs fetched just to play them (downloads live in `downloadsDir`)
+    static let streamDir: URL = {
         let d = FileManager.caches.appendingPathComponent("tracks", isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
@@ -23,7 +25,7 @@ actor TrackCache {
         return !decodable.contains(t.container)
     }
 
-    private static func safe(_ id: String) -> String {
+    static func safe(_ id: String) -> String {
         id.components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
     }
 
@@ -158,6 +160,39 @@ actor TrackCache {
         }
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: tmp, to: dest)
+    }
+
+    /// Delete every played song except these (the one on, the next one, any mid-mix).
+    /// Downloads are never touched, and neither is a song still being fetched.
+    func keepOnly(_ ids: Set<String>) {
+        let keep = Set(ids.map(Self.safe)).union(inflight.keys.map(Self.safe))
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        for f in files {
+            let base = f.lastPathComponent.components(separatedBy: ".").first ?? ""
+            if !keep.contains(base) { try? FileManager.default.removeItem(at: f) }
+        }
+        Self.removeLiteCopies()
+    }
+
+    /// On close (or at launch, for when iOS closed the app without telling it): delete played songs
+    /// older than `before`. Runs straight away, without waiting on the actor.
+    nonisolated static func wipeStreamed(before: Date = .distantFuture) {
+        let fm = FileManager.default
+        let files = (try? fm.contentsOfDirectory(at: streamDir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for f in files {
+            let when = (try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if when < before { try? fm.removeItem(at: f) }
+        }
+        removeLiteCopies()
+    }
+
+    /// the small copies used to measure songs for DJ sets
+    nonisolated static func removeLiteCopies() {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory
+        for f in (try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)) ?? [] where f.lastPathComponent.hasPrefix("lite-") {
+            try? fm.removeItem(at: f)
+        }
     }
 
     func sizeOnDisk() -> Int64 {

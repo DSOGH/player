@@ -85,6 +85,27 @@ enum AccentChoice: String, CaseIterable, Identifiable {
     static var current: AccentChoice { AccentChoice(rawValue: UserDefaults.standard.string(forKey: "accent") ?? "") ?? .red }
 }
 
+/// When songs fetched for playing (not downloads) are deleted from the phone
+enum SongCleanup: String, CaseIterable, Identifiable {
+    case eachSong, everyTwo, keepRecent
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .eachSong: return "Right after each song"
+        case .everyTwo: return "Every 2 songs"
+        case .keepRecent: return "Keep recent ones"
+        }
+    }
+    /// clean up after this many songs (0: only when over the size limit)
+    var every: Int {
+        switch self {
+        case .eachSong: return 1
+        case .everyTwo: return 2
+        case .keepRecent: return 0
+        }
+    }
+}
+
 /// ElevenLabs: which of their speech models reads the DJ's lines
 enum ElevenModel: String, CaseIterable, Identifiable {
     case multilingual = "eleven_multilingual_v2", flash = "eleven_flash_v2_5", turbo = "eleven_turbo_v2_5", v3 = "eleven_v3"
@@ -158,6 +179,9 @@ final class Settings: ObservableObject {
     @Published var autoplay: Bool { didSet { d.set(autoplay, forKey: "autoplay") } }
     @Published var reportPlays: Bool { didSet { d.set(reportPlays, forKey: "reportPlays") } }
     @Published var cacheLimitGB: Double { didSet { d.set(cacheLimitGB, forKey: "cacheLimitGB") } }
+    @Published var songCleanup: SongCleanup { didSet { d.set(songCleanup.rawValue, forKey: "songCleanup") } }
+    /// delete played songs when the app is closed (or put away while nothing's playing)
+    @Published var cleanOnClose: Bool { didSet { d.set(cleanOnClose, forKey: "cleanOnClose") } }
     @Published var beatPulse: Bool { didSet { d.set(beatPulse, forKey: "beatPulse") } }
     /// time-stretch instead of turntable-style speed when beat-matching (keeps the key, costs some quality)
     @Published var keyLock: Bool { didSet { d.set(keyLock, forKey: "keyLock"); onSound?() } }
@@ -216,7 +240,7 @@ final class Settings: ObservableObject {
             "transition": "dj", "djStyle": "auto", "crossfadeSeconds": 6.0, "beatMatch": true,
             "maxTempoChange": 6.0, "skipSilence": true, "gaplessAlbums": true, "voice": "off",
             "voiceDuck": 0.3, "leveling": true, "eqOn": false, "autoplay": true, "reportPlays": true,
-            "cacheLimitGB": 2.0, "beatPulse": true, "keyLock": false, "splitLayout": true, "splitSwap": false,
+            "cacheLimitGB": 2.0, "songCleanup": "everyTwo", "cleanOnClose": true, "beatPulse": true, "keyLock": false, "splitLayout": true, "splitSwap": false,
             "splitGap": 0.0, "carModeAuto": true, "shareNowPlaying": false, "friendRelay": "https://ntfy.sh",
             "cloudSync": true, "voiceEngine": "system", "aiWriter": true, "writerModel": "openai/gpt-4o-mini",
             "cloudVoice": "ash", "elevenVoiceId": "21m00Tcm4TlvDq8ikWAM",
@@ -242,6 +266,8 @@ final class Settings: ObservableObject {
         autoplay = d.bool(forKey: "autoplay")
         reportPlays = d.bool(forKey: "reportPlays")
         cacheLimitGB = d.double(forKey: "cacheLimitGB")
+        songCleanup = SongCleanup(rawValue: d.string(forKey: "songCleanup") ?? "") ?? .everyTwo
+        cleanOnClose = d.bool(forKey: "cleanOnClose")
         beatPulse = d.bool(forKey: "beatPulse")
         keyLock = d.bool(forKey: "keyLock")
         splitLayout = d.bool(forKey: "splitLayout")
