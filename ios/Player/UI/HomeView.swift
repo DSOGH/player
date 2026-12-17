@@ -20,6 +20,8 @@ enum Route: Hashable {
     case shared(PlaylistWire)
     /// "me" or a friend's id
     case profile(String)
+    /// a friend's profile opened from their chat (Message goes back to it)
+    case profileFromChat(String)
     case feed
 }
 
@@ -42,6 +44,7 @@ extension View {
             case .userPlaylist(let id): UserPlaylistView(id: id)
             case .friends: FriendsView()
             case .profile(let who): ProfilePageView(who: who)
+            case .profileFromChat(let who): ProfilePageView(who: who, fromChat: true)
             case .feed: PostsFeedView()
             case .chat(let id): ChatView(friendId: id)
             case .replay: ReplayView()

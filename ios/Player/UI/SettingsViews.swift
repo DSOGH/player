@@ -825,8 +825,11 @@ struct WidgetSettingsPage: View {
                 }
                 Toggle("Play / skip buttons", isOn: $settings.widgetButtons)
                 Toggle("Show the next mix", isOn: $settings.widgetNext)
+                Toggle("Buttons work without opening Player", isOn: $settings.widgetKeepAwake)
             } header: {
                 Text("Now Playing")
+            } footer: {
+                Text("While music plays, and for 30 minutes after you pause, the widget's buttons work right on the Home Screen. Player stays quietly awake for that half hour after a pause (a little battery). After that, a button opens Player.")
             }
             .listRowBackground(Theme.card)
             Section {

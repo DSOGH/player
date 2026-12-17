@@ -845,8 +845,24 @@ final class PlayerController: ObservableObject {
         volGlide.run(from: engine.volume, to: 0, duration: 0.2, set: { [weak self] v in self?.engine.volume = v }) { [weak self] in
             guard let self, !self.isPlaying else { return }
             d.pause()
-            self.engine.engine.pause()
+            if self.settings.widgetKeepAwake {
+                // the engine keeps running silently for a while: iOS keeps Player awake, so the widget's
+                // buttons (and Siri) work without opening it
+                self.awakeUntil = Date().addingTimeInterval(Self.awakeAfterPause)
+                self.sleepTask?.cancel()
+                self.sleepTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(Self.awakeAfterPause * 1e9))
+                    guard let self, !Task.isCancelled, !self.isPlaying else { return }
+                    self.engine.engine.pause()
+                    self.awakeUntil = nil
+                    WidgetBridge.shared.schedule(force: true)
+                }
+            } else {
+                self.engine.engine.pause()
+                self.awakeUntil = nil
+            }
             self.updateNowPlaying()
+            WidgetBridge.shared.schedule(force: true)
         }
         if let ep, let t = current, settings.reportPlays {
             let p = position
@@ -856,7 +872,15 @@ final class PlayerController: ObservableObject {
         saveQueue()
     }
 
+    /// how long Player stays awake after a pause (for the widget's buttons)
+    static let awakeAfterPause: TimeInterval = 30 * 60
+    /// until when Player is awake while paused (nil: playing, or asleep)
+    private(set) var awakeUntil: Date?
+    private var sleepTask: Task<Void, Never>?
+
     func resume() {
+        sleepTask?.cancel()
+        awakeUntil = nil
         guard current != nil, !isPlaying, !isLoading else { return }
         guard deck.isLoaded else {
             startCurrent(at: position, autoplay: true)

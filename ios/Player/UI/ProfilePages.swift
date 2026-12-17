@@ -85,6 +85,8 @@ extension SharedSong {
 struct ProfilePageView: View {
     /// "me", or a friend's id
     let who: String
+    var fromChat = false
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var friends: FriendsService
     @EnvironmentObject var profiles: ProfileStore
     @State private var composing = false
@@ -96,6 +98,11 @@ struct ProfilePageView: View {
     private var bio: String? { isMe ? friends.me?.bio : friend?.bio }
     private var song: SharedSong? { isMe ? friends.me?.song : friend?.song }
     private var postList: [ProfilePost] { isMe ? friends.myPosts : (friends.posts[who] ?? []) }
+    private var tint: [Color] {
+        if isMe { return profiles.active?.gradient ?? [Theme.accent, Theme.accent2] }
+        let c = friend?.tint ?? Theme.accent
+        return [c, c.opacity(0.6)]
+    }
 
     var body: some View {
         ScrollView {
@@ -111,7 +118,10 @@ struct ProfilePageView: View {
                         PillButton(title: "Edit profile", icon: "pencil") { editing = true }
                     }
                 } else if let f = friend {
-                    NavigationLink(value: Route.chat(f.id)) {
+                    Button {
+                        // from their chat: back to it; from anywhere else: open it
+                        if fromChat { dismiss() } else { AppModel.shared.open(.chat(f.id)) }
+                    } label: {
                         Label("Message", systemImage: "bubble.left.fill")
                             .font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 18).padding(.vertical, 10)
@@ -126,6 +136,7 @@ struct ProfilePageView: View {
                             .font(.subheadline).foregroundStyle(Theme.text2).multilineTextAlignment(.center)
                     }
                     .padding(.top, 30)
+                    .frame(maxWidth: .infinity)
                 } else {
                     LazyVStack(spacing: 16) {
                         ForEach(postList) { p in
@@ -136,8 +147,19 @@ struct ProfilePageView: View {
                 }
             }
             .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
         }
-        .background(Theme.bg)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(alignment: .top) {
+            ZStack(alignment: .top) {
+                Theme.bg
+                // a glow in their colors behind the picture
+                LinearGradient(colors: [tint.first?.opacity(0.55) ?? .clear, (tint.last ?? .clear).opacity(0.18), .clear],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 380)
+            }
+            .ignoresSafeArea()
+        }
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -213,8 +235,10 @@ struct PostsFeedView: View {
                 }
             }
             .padding(14)
+            .frame(maxWidth: .infinity)
         }
-        .background(Theme.bg)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.bg.ignoresSafeArea())
         .navigationTitle("Posts")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -268,6 +292,7 @@ struct PostCard: View {
             }
         }
         .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(.white.opacity(0.06), lineWidth: 1))
         .task(id: post.id) {

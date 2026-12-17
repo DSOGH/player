@@ -1,3 +1,4 @@
+import AppIntents
 import SwiftUI
 import WidgetKit
 
@@ -104,6 +105,52 @@ struct SignInNote: View {
     }
 }
 
+// MARK: - buttons that work in place
+
+/// A widget button: runs in the widget itself, leaves the command for Player and pings it (Player is awake
+/// in the background while music plays and for a while after a pause). No App Intent has to run in the app.
+struct WidgetCommandIntent: AppIntent {
+    static let title: LocalizedStringResource = "Player Button"
+    static var isDiscoverable: Bool { false }
+
+    @Parameter(title: "Command")
+    var cmd: String
+
+    init() {}
+    init(_ cmd: String) { self.cmd = cmd }
+
+    func perform() async throws -> some IntentResult {
+        IntentLog.add("pressed \(cmd)")
+        WidgetMailbox.send(cmd)
+        // show the change straight away (Player confirms it a moment later)
+        if cmd == "toggle", var s = SharedBox.read() {
+            s.playing.toggle()
+            SharedBox.write(s)
+        }
+        return .result()
+    }
+}
+
+extension WidgetSnapshot {
+    /// Player can hear a button press right now
+    func awake(at d: Date) -> Bool { (awakeUntil ?? 0) > d.timeIntervalSince1970 }
+}
+
+/// a button that works in place while Player is awake, and opens Player when it isn't
+struct ActionButton<Label: View>: View {
+    let cmd: String
+    let awake: Bool
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        if awake {
+            Button(intent: WidgetCommandIntent(cmd)) { label() }.buttonStyle(.plain)
+        } else {
+            Link(destination: WidgetLinks.action(cmd)) { label() }
+        }
+    }
+}
+
 // MARK: - Now Playing
 
 struct SnapEntry: TimelineEntry {
@@ -118,8 +165,13 @@ struct SnapProvider: TimelineProvider {
         completion(SnapEntry(date: Date(), snap: .current(preview: context.isPreview)))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<SnapEntry>) -> Void) {
-        let next = Date().addingTimeInterval(3600)
-        completion(Timeline(entries: [SnapEntry(date: Date(), snap: .current(preview: false))], policy: .after(next)))
+        let snap = WidgetSnapshot.current(preview: false)
+        var entries = [SnapEntry(date: Date(), snap: snap)]
+        // when Player goes to sleep, the buttons switch to opening it
+        if let a = snap.awakeUntil, a > Date().timeIntervalSince1970 {
+            entries.append(SnapEntry(date: Date(timeIntervalSince1970: a + 1), snap: snap))
+        }
+        completion(Timeline(entries: entries, policy: .after(Date().addingTimeInterval(3600))))
     }
 }
 
@@ -161,9 +213,19 @@ struct NowPlayingWidgetView: View {
         case .accessoryInline:
             Label(s.title.map { "\($0) · \(s.artist ?? "")" } ?? "Player", systemImage: s.playing ? "waveform" : "music.note")
         case .accessoryCircular:
-            ZStack {
-                AccessoryWidgetBackground()
-                Image(systemName: s.playing ? "pause.fill" : "play.fill").font(.title3)
+            if s.awake(at: entry.date) {
+                Button(intent: WidgetCommandIntent("toggle")) {
+                    ZStack {
+                        AccessoryWidgetBackground()
+                        Image(systemName: s.playing ? "pause.fill" : "play.fill").font(.title3)
+                    }
+                }
+                .buttonStyle(.plain)
+            } else {
+                ZStack {
+                    AccessoryWidgetBackground()
+                    Image(systemName: s.playing ? "pause.fill" : "play.fill").font(.title3)
+                }
             }
         case .accessoryRectangular:
             VStack(alignment: .leading, spacing: 1) {
@@ -187,8 +249,18 @@ struct NowPlayingWidgetView: View {
             HStack(alignment: .top) {
                 ArtSquare(image: art, corner: 12).frame(width: 58, height: 58)
                 Spacer(minLength: 0)
-                Image(systemName: s.playing ? "waveform" : "pause.fill")
-                    .font(.system(size: 14, weight: .bold)).foregroundStyle(.white.opacity(0.8))
+                if buttons, s.title != nil, s.awake(at: entry.date) {
+                    Button(intent: WidgetCommandIntent("toggle")) {
+                        Image(systemName: s.playing ? "pause.fill" : "play.fill")
+                            .font(.system(size: 15, weight: .bold))
+                            .frame(width: 36, height: 36)
+                            .background(.white.opacity(0.22), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Image(systemName: s.playing ? "waveform" : "pause.fill")
+                        .font(.system(size: 14, weight: .bold)).foregroundStyle(.white.opacity(0.8))
+                }
             }
             Spacer(minLength: 0)
             Text(s.title ?? (s.signedIn ? "Nothing playing" : "Player")).font(.subheadline.weight(.bold)).lineLimit(2)
@@ -239,16 +311,18 @@ struct NowPlayingWidgetView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 18) {
-            Link(destination: WidgetLinks.previous) { Image(systemName: "backward.fill").font(.title3).frame(width: 34, height: 34) }
-            Link(destination: s.title == nil ? WidgetLinks.action("dj") : WidgetLinks.toggle) {
+        let awake = s.awake(at: entry.date)
+        return HStack(spacing: 18) {
+            ActionButton(cmd: "previous", awake: awake) { Image(systemName: "backward.fill").font(.title3).frame(width: 34, height: 34) }
+            ActionButton(cmd: s.title == nil ? "dj" : "toggle", awake: awake) {
                 Image(systemName: s.playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 17, weight: .bold))
                     .frame(width: 40, height: 40)
                     .background(.white.opacity(0.22), in: Circle())
                     .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 0.6))
+                    .contentTransition(.symbolEffect(.replace))
             }
-            Link(destination: WidgetLinks.next) { Image(systemName: "forward.fill").font(.title3).frame(width: 34, height: 34) }
+            ActionButton(cmd: "next", awake: awake) { Image(systemName: "forward.fill").font(.title3).frame(width: 34, height: 34) }
         }
         .foregroundStyle(.white)
     }
@@ -322,7 +396,7 @@ struct QuickPlayView: View {
                 }
             }
         }
-        .widgetURL(family == .systemSmall ? link(items[0]) : nil)
+        .widgetURL(family == .systemSmall && !entry.snap.awake(at: entry.date) ? link(items[0]) : nil)
         .containerBackground(for: .widget) { LookBackground(look: entry.snap.widgetLook, snap: entry.snap, art: widgetImage(entry.snap.art)) }
     }
 
@@ -351,10 +425,22 @@ struct QuickPlayView: View {
         }
     }
 
+    private func command(_ item: Item) -> String {
+        if let p = item.playlist { return "playlist/\(p.id)" }
+        if item.action.hasPrefix("playlist:") { return "dj" }
+        return item.action
+    }
+
     @ViewBuilder
     private func tile(_ item: Item, big: Bool) -> some View {
         let face = tileFace(item, big: big)
-        if family == .systemSmall { face } else { Link(destination: link(item)) { face } }
+        if entry.snap.awake(at: entry.date) {
+            Button(intent: WidgetCommandIntent(command(item))) { face }.buttonStyle(.plain)
+        } else if family == .systemSmall {
+            face
+        } else {
+            Link(destination: link(item)) { face }
+        }
     }
 
     private func tileFace(_ item: Item, big: Bool) -> some View {

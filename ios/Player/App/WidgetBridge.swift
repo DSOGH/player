@@ -58,7 +58,13 @@ final class WidgetBridge {
         s.showButtons = st.widgetButtons
         s.showNext = st.widgetNext
         s.quick = st.widgetQuick
-        let key = [s.title, s.artist, s.playing ? "1" : "0", s.nextTitle, s.mix, s.profile].map { $0 ?? "" }.joined(separator: "|")
+        // while music plays Player is awake; after a pause, for a while; the widget's buttons work in place till then
+        if p.isPlaying {
+            s.awakeUntil = Date().addingTimeInterval(3 * 3600).timeIntervalSince1970
+        } else {
+            s.awakeUntil = p.awakeUntil?.timeIntervalSince1970
+        }
+        let key = [s.title, s.artist, s.playing ? "1" : "0", s.nextTitle, s.mix, s.profile, s.awakeUntil == nil ? "z" : "a"].map { $0 ?? "" }.joined(separator: "|")
         guard force || key != lastKey else { return }
 
         // now playing artwork (a small copy)

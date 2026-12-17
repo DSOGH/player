@@ -642,7 +642,6 @@ struct ChatView: View {
     @EnvironmentObject var profiles: ProfileStore
     @State private var draft = ""
     @State private var renaming = false
-    @State private var showProfile = false
     @State private var nick = ""
 
     private var friend: Friend? { friends.list.first { $0.id == friendId } }
@@ -673,10 +672,9 @@ struct ChatView: View {
         .background(Theme.bg)
         .navigationTitle(friend?.shownName ?? "Chat")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(isPresented: $showProfile) { ProfilePageView(who: friendId) }
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Button { showProfile = true } label: {
+                Button { AppModel.shared.open(.profileFromChat(friendId)) } label: {
                     HStack(spacing: 8) {
                         if let f = friend { FriendAvatar(friend: f, size: 28) }
                         Text(friend?.shownName ?? "Chat").font(.headline).foregroundStyle(.white)
@@ -686,7 +684,7 @@ struct ChatView: View {
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
-                    Button("View profile") { showProfile = true }
+                    Button("View profile") { AppModel.shared.open(.profileFromChat(friendId)) }
                     Button("Nickname") { nick = friend?.nick ?? ""; renaming = true }
                     Button("Remove friend", role: .destructive) { friends.remove(friendId) }
                 } label: { Image(systemName: "ellipsis.circle") }

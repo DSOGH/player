@@ -112,6 +112,45 @@ struct WidgetSnapshot: Codable {
     var showButtons: Bool?
     var showNext: Bool?
     var quick: [String]?          // four of "dj", "liked", "shuffle", "resume", "playlist:<id>"
+    /// until when Player is awake in the background, so widget buttons work without opening it
+    var awakeUntil: Double?
+}
+
+/// Widget buttons talk to Player through a small mailbox in the shared folder plus a system-wide ping
+enum WidgetMailbox {
+    static let ping = "com.dsogh.player.widgetcmd"
+
+    struct Command: Codable {
+        var cmd: String
+        var at: Double
+    }
+
+    private static var url: URL? { SharedBox.file("commands.json") }
+
+    /// from the widget: leave the command and ping Player
+    static func send(_ cmd: String) {
+        var l = read()
+        l.append(Command(cmd: cmd, at: Date().timeIntervalSince1970))
+        write(Array(l.suffix(10)))
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(ping as CFString), nil, nil, true)
+    }
+
+    /// in the app: what's waiting (and empty the mailbox)
+    static func take() -> [Command] {
+        let l = read()
+        if !l.isEmpty { write([]) }
+        return l
+    }
+
+    private static func read() -> [Command] {
+        guard let url, let d = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode([Command].self, from: d)) ?? []
+    }
+
+    private static func write(_ l: [Command]) {
+        guard let url, let d = try? JSONEncoder().encode(l) else { return }
+        try? d.write(to: url, options: .atomic)
+    }
 }
 
 /// What a widget tap does: opens Player with an action (works on every install, no App Intents needed)
