@@ -57,6 +57,26 @@ jobs:
             exit $status
           fi
 
+      - name: Make and sign the Siri shortcuts (iOS only imports signed ones)
+        continue-on-error: true
+        timeout-minutes: 6
+        working-directory: ios
+        run: |
+          python3 tools/make_shortcuts.py build/shortcuts-unsigned
+          out=build/Release-iphoneos/Player.app/Shortcuts
+          mkdir -p "$out"
+          for f in build/shortcuts-unsigned/*.shortcut; do
+            n=$(basename "$f")
+            if perl -e 'alarm 60; exec @ARGV' shortcuts sign --mode anyone --input "$f" --output "$out/$n"; then
+              echo "signed $n"
+            else
+              echo "::warning title=Shortcut signing::could not sign $n"
+              rm -f "$out/$n"
+            fi
+          done
+          ls -la "$out"
+          [ -n "$(ls -A "$out")" ] || rmdir "$out"
+
       - name: Package .ipa
         working-directory: ios
         run: |

@@ -690,6 +690,7 @@ struct AboutPage: View {
 
 /// What to say to Siri, and how to make your own words work
 struct SiriSettingsPage: View {
+    @ObservedObject private var installer = ShortcutInstaller.shared
     @State private var refreshed = false
     @State private var copied: String?
     private let links: [(String, String)] = [
@@ -716,6 +717,40 @@ struct SiriSettingsPage: View {
     var body: some View {
         List {
             SideStoreSigningNote()
+
+            if !installer.items.isEmpty {
+                Section {
+                    Button {
+                        if installer.current != nil { installer.stop() } else { installer.addAll() }
+                    } label: {
+                        Label(installer.current.map { "Adding “\($0.id)”… (tap to stop)" }
+                                ?? (installer.allAdded ? "Add them all again" : "Add all to Shortcuts"),
+                              systemImage: installer.allAdded ? "arrow.clockwise" : "square.and.arrow.down.on.square.fill")
+                            .font(.body.weight(.semibold))
+                    }
+                    ForEach(installer.items) { item in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("“Hey Siri, \(item.id)”").font(.subheadline.weight(.semibold))
+                                Text(item.does).font(.caption).foregroundStyle(Theme.text2)
+                            }
+                            Spacer()
+                            if installer.added.contains(item.id) {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                            } else {
+                                Button("Add") { installer.add(item) }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Siri shortcuts that work")
+                } footer: {
+                    Text("Tap Add all: pick Shortcuts, tap Add Shortcut, then come back to Player and the next one opens. Then just say its name, like “Hey Siri, DJ time”. You can rename them in Shortcuts. Pause and skip don't need one: say “Hey Siri, pause” or “next song” while Player is playing.")
+                }
+                .listRowBackground(Theme.card)
+            }
 
             Section {
                 ForEach(phrases, id: \.1) { p in
