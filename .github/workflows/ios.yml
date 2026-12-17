@@ -61,16 +61,31 @@ jobs:
         continue-on-error: true
         timeout-minutes: 6
         working-directory: ios
+        env:
+          # optional: a RoutineHub API key (repo secret), because `shortcuts sign` needs an iCloud login this Mac doesn't have
+          RH_KEY: ${{ secrets.ROUTINEHUB_API_KEY }}
         run: |
           python3 tools/make_shortcuts.py build/shortcuts-unsigned
           out=build/Release-iphoneos/Player.app/Shortcuts
           mkdir -p "$out"
           for f in build/shortcuts-unsigned/*.shortcut; do
             n=$(basename "$f")
-            if perl -e 'alarm 60; exec @ARGV' shortcuts sign --mode anyone --input "$f" --output "$out/$n"; then
-              echo "signed $n"
+            name="${n%.shortcut}"
+            if perl -e 'alarm 60; exec @ARGV' shortcuts sign --mode anyone --input "$f" --output "$out/$n" 2>/dev/null; then
+              echo "signed $n on this Mac"
+            elif [ -n "$RH_KEY" ]; then
+              cp "$f" x.plist && plutil -convert xml1 x.plist
+              code=$(curl -sS -m 40 -o "$out/$n" -w '%{http_code}' https://routinehub.co/api/v1/sign-shortcut \
+                --form-string "shortcut_name=$name" --form-string "api_key=$RH_KEY" \
+                -F "shortcut_file=@x.plist;filename=$n;type=application/octet-stream")
+              if [ "$code" = "200" ] && [ "$(head -c 4 "$out/$n")" = "AEA1" ]; then
+                echo "signed $n with HubSign"
+              else
+                echo "::warning title=Shortcut signing::HubSign could not sign $n (HTTP $code)"
+                rm -f "$out/$n"
+              fi
             else
-              echo "::warning title=Shortcut signing::could not sign $n"
+              echo "::warning title=Shortcut signing::could not sign $n (needs iCloud, or a ROUTINEHUB_API_KEY secret)"
               rm -f "$out/$n"
             fi
           done
