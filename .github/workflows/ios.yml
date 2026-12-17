@@ -70,6 +70,14 @@ jobs:
           (cd cp && zip -qry ../Player-CarPlay.ipa Payload)
           ls -lh Player-CarPlay.ipa
 
+      - name: Write the sideloading source (source.json)
+        working-directory: ios
+        run: |
+          notes="$(git log -1 --pretty=%s)"
+          python3 tools/make_source.py build/Release-iphoneos/Player.app Player.ipa \
+            "1.${{ github.run_number }}" "${{ github.run_number }}" "$notes" source.json
+          cp Player/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png icon.png
+
       - uses: actions/upload-artifact@v4
         with:
           name: Player-ipa
@@ -80,9 +88,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete ios-latest -y --cleanup-tag || true
-          assets="ios/Player.ipa"
+          assets="ios/Player.ipa ios/source.json ios/icon.png"
           [ -f ios/Player-CarPlay.ipa ] && assets="$assets ios/Player-CarPlay.ipa"
           gh release create ios-latest $assets \
             --title "Player for iOS (latest build)" \
-            --notes "Build from ${GITHUB_SHA::7}. Player.ipa: unsigned, install with AltStore, SideStore or Sideloadly. Player-CarPlay.ipa: carries the CarPlay permission in its signature, for TrollStore (or a signer that keeps an app's entitlements)." \
+            --notes "Build from ${GITHUB_SHA::7}. Player.ipa: unsigned, install with AltStore, SideStore or Sideloadly. Add this as a source to get updates: https://github.com/${GITHUB_REPOSITORY}/releases/download/ios-latest/source.json. Player-CarPlay.ipa: carries the CarPlay permission in its signature, for TrollStore (or a signer that keeps an app's entitlements)." \
             --prerelease --target "$GITHUB_SHA"
