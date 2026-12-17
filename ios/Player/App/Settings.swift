@@ -68,20 +68,34 @@ enum PlayerStyle: String, CaseIterable, Identifiable {
 /// the app's highlight color
 enum AccentChoice: String, CaseIterable, Identifiable {
     case red, pink, purple, blue, teal, green, orange, gold
+    /// a slow rainbow, like RGB lighting
+    case rgb
+    /// follows the artwork of the song that's playing
+    case album
     var id: String { rawValue }
-    var title: String { rawValue.capitalized }
-    var color: Color {
+    var title: String {
         switch self {
-        case .red: return Color(red: 250 / 255, green: 45 / 255, blue: 72 / 255)
-        case .pink: return Color(red: 255 / 255, green: 64 / 255, blue: 150 / 255)
-        case .purple: return Color(red: 150 / 255, green: 90 / 255, blue: 255 / 255)
-        case .blue: return Color(red: 40 / 255, green: 140 / 255, blue: 255 / 255)
-        case .teal: return Color(red: 20 / 255, green: 200 / 255, blue: 190 / 255)
-        case .green: return Color(red: 31 / 255, green: 191 / 255, blue: 95 / 255)
-        case .orange: return Color(red: 255 / 255, green: 140 / 255, blue: 30 / 255)
-        case .gold: return Color(red: 235 / 255, green: 190 / 255, blue: 60 / 255)
+        case .rgb: return "RGB"
+        case .album: return "Album"
+        default: return rawValue.capitalized
         }
     }
+    /// the color's red / green / blue (nil for the ones that move)
+    var fixed: (r: Double, g: Double, b: Double)? {
+        switch self {
+        case .red: return (250 / 255, 45 / 255, 72 / 255)
+        case .pink: return (255 / 255, 64 / 255, 150 / 255)
+        case .purple: return (150 / 255, 90 / 255, 255 / 255)
+        case .blue: return (40 / 255, 140 / 255, 255 / 255)
+        case .teal: return (20 / 255, 200 / 255, 190 / 255)
+        case .green: return (31 / 255, 191 / 255, 95 / 255)
+        case .orange: return (255 / 255, 140 / 255, 30 / 255)
+        case .gold: return (235 / 255, 190 / 255, 60 / 255)
+        case .rgb, .album: return nil
+        }
+    }
+    var color: Color { fixed.map { Color(red: $0.r, green: $0.g, blue: $0.b) } ?? AccentStore.color }
+    var moves: Bool { fixed == nil }
     static var current: AccentChoice { AccentChoice(rawValue: UserDefaults.standard.string(forKey: "accent") ?? "") ?? .red }
 }
 

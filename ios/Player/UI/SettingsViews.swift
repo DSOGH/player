@@ -9,7 +9,6 @@ struct SettingsView: View {
     @EnvironmentObject var profiles: ProfileStore
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var downloads = DownloadStore.shared
-    @State private var accentAtOpen: AccentChoice?
 
     var body: some View {
         List {
@@ -63,11 +62,7 @@ struct SettingsView: View {
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-        .onAppear { if accentAtOpen == nil { accentAtOpen = settings.accent } }
-        .onDisappear {
-            // a new highlight color: every screen redraws in it
-            if let a = accentAtOpen, a != settings.accent { app.themeStamp += 1 }
-        }
+
     }
 
     private var version: String {
@@ -262,8 +257,24 @@ struct SoundSettingsPage: View {
 }
 
 struct AppearanceSettingsPage: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var settings: Settings
     @EnvironmentObject var player: PlayerController
+    @ViewBuilder
+    private func swatch(_ a: AccentChoice) -> some View {
+        switch a {
+        case .rgb:
+            Circle().fill(AngularGradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .pink, .red], center: .center))
+                .overlay(Circle().fill(.white.opacity(0.08)))
+        case .album:
+            Circle().fill(LinearGradient(colors: [a.color, a.color.opacity(0.55)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay(Image(systemName: "opticaldisc").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white.opacity(0.9)))
+        default:
+            Circle().fill(a.color.gradient)
+        }
+    }
+
     var body: some View {
         Page(title: "Appearance") {
             Section {
@@ -297,7 +308,7 @@ struct AppearanceSettingsPage: View {
                         Button {
                             withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { settings.accent = a }
                         } label: {
-                            Circle().fill(a.color.gradient)
+                            swatch(a)
                                 .frame(width: 42, height: 42)
                                 .overlay(Circle().stroke(.white, lineWidth: settings.accent == a ? 3 : 0).padding(-4))
                                 .overlay { if settings.accent == a { Image(systemName: "checkmark").font(.footnote.weight(.heavy)) } }
@@ -309,7 +320,7 @@ struct AppearanceSettingsPage: View {
             } header: {
                 Text("Highlight color")
             } footer: {
-                Text("Takes over the whole app when you close Settings.")
+                Text("RGB slowly cycles through the rainbow, like RGB lighting. Album takes its color from the artwork of the song that's playing and glides to the next one with each song.")
             }
             .listRowBackground(Theme.card)
             Section("Now Playing") {
@@ -337,6 +348,8 @@ struct AppearanceSettingsPage: View {
 
 /// a tiny drawing of each player style
 private struct StylePreview: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     let style: PlayerStyle
     var body: some View {
         ZStack {
@@ -449,6 +462,8 @@ struct NotificationSettingsPage: View {
 /// Alerts while Player is closed, through the free ntfy app: friends' phones ring your topic with
 /// "Name sent you a message" (never the message itself), and tapping it opens the chat in Player.
 struct ClosedAppAlertsSection: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var settings: Settings
     @EnvironmentObject var friends: FriendsService
     @State private var copied: String?

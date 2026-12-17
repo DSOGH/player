@@ -2,6 +2,8 @@ import SwiftUI
 
 /// What the DJ plays: its own pick, genres, artists, more like what's on, or songs you choose
 struct DJStartView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var settings: Settings

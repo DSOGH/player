@@ -3,6 +3,8 @@ import SwiftUI
 
 /// The queue, inside the player
 struct QueuePanel: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var player: PlayerController
     @State private var editing = false
 
@@ -224,6 +226,8 @@ struct EQSliders: View {
 }
 
 struct VerticalSlider: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @Binding var value: Float
     var range: ClosedRange<Float> = -12...12
 
@@ -251,6 +255,8 @@ struct VerticalSlider: View {
 // MARK: - DJ voice
 
 struct VoiceSettingsView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var settings: Settings
     @EnvironmentObject var player: PlayerController
     @State private var keys: [String: String] = [:]

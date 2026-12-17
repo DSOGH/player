@@ -299,6 +299,8 @@ struct ProfileEditor: View {
 
 /// A big friendly number pad
 struct PinPad: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     let title: String
     let check: (String) -> Bool
     @Environment(\.dismiss) private var dismiss
@@ -368,6 +370,8 @@ struct CropSource: Identifiable {
 
 /// Frame a profile picture: pinch to zoom, drag to move, turn it a quarter at a time
 struct PhotoCropper: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     let image: UIImage
     let done: (UIImage) -> Void
     @Environment(\.dismiss) private var dismiss

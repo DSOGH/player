@@ -1141,6 +1141,7 @@ final class PlayerController: ObservableObject {
                 if let img = await ImageCache.shared.image(thumb, size: 600, ep: ep), self.current?.id == id {
                     self.artwork = (id, img)
                     self.updateNowPlaying()
+                    AccentLive.shared.albumArt(img, id: id)
                 }
             }
         }

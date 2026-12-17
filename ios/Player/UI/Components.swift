@@ -56,6 +56,8 @@ struct ArtworkTint {
 }
 
 struct TrackRow: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     let track: Track
     var showArt = true
     var number: Int?
@@ -94,6 +96,8 @@ struct TrackRow: View {
 
 /// Spotify-style swipes on a song in a list: swipe right to add it to the queue, swipe left to like it
 struct TrackSwipes: ViewModifier {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     let track: Track
     var like = true
     /// in your own playlists the left swipe removes the song instead
@@ -230,6 +234,8 @@ struct SectionHeader: View {
 }
 
 struct PillButton: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     let title: String
     let icon: String
     var filled = false
@@ -281,6 +287,8 @@ struct AirPlayButton: UIViewRepresentable {
 
 /// The small player above the tab bar
 struct MiniPlayer: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var player: PlayerController
     @State private var drag: CGFloat = 0
 
@@ -353,6 +361,8 @@ struct MiniPlayer: View {
 }
 
 struct MiniProgress: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     let duration: Double
     @EnvironmentObject var clock: PlaybackClock
     var body: some View {

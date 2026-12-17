@@ -26,6 +26,8 @@ struct RootView: View {
 }
 
 struct SignInView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var app: AppModel
     @State private var pin: (id: Int, code: String)?
     @State private var authURL: URL?
@@ -120,6 +122,8 @@ struct SignInView: View {
 }
 
 struct ServerPickerView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var app: AppModel
 
     var body: some View {
@@ -158,6 +162,8 @@ struct ServerPickerView: View {
 }
 
 struct MainView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var app: AppModel
     @EnvironmentObject var settings: Settings

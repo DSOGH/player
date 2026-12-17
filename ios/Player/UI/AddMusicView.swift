@@ -158,6 +158,8 @@ final class MusicImporter: ObservableObject {
 }
 
 struct AddMusicPage: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @ObservedObject private var importer = MusicImporter.shared
     @State private var pickFolder = false
     @State private var pickSongs = false

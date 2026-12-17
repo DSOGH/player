@@ -349,6 +349,8 @@ struct FriendAvatar: View {
 }
 
 struct FriendsView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var friends: FriendsService
     @EnvironmentObject var profiles: ProfileStore
     @State private var showCode = false
@@ -500,6 +502,8 @@ struct FriendsView: View {
 
 /// Your code: the round code (scan it in Player), a regular QR (for the website), or AirDrop / share the link
 struct InviteSheet: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var friends: FriendsService
     @EnvironmentObject var profiles: ProfileStore
     @Environment(\.dismiss) private var dismiss
@@ -584,6 +588,8 @@ struct InviteSheet: View {
 }
 
 struct ChatView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     let friendId: String
     @EnvironmentObject var friends: FriendsService
     @EnvironmentObject var library: LibraryStore
@@ -731,6 +737,8 @@ struct ChatView: View {
 
 /// "Send to a friend" from any song's menu
 struct SendToFriendSheet: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     let track: Track
     @EnvironmentObject var friends: FriendsService
     @EnvironmentObject var player: PlayerController
@@ -834,6 +842,8 @@ enum SongLink {
 
 /// "listening to", with bars that move while it's recent and how long ago it started
 struct ListeningLine: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     let title: String
     let artist: String
     /// when they started it (ms since 1970)
@@ -858,6 +868,8 @@ struct ListeningLine: View {
 
 /// three little bars bouncing, like an equalizer
 struct LiveBars: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     var color: Color = Theme.accent
     @State private var up = false
     private let lows: [CGFloat] = [4, 9, 5], highs: [CGFloat] = [11, 5, 12], speeds = [0.42, 0.55, 0.48]

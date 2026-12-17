@@ -4,6 +4,8 @@ import SwiftUI
 struct PlayerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var app = AppModel.shared
+    /// the highlight color, which can move (RGB / Album)
+    @StateObject private var accentLive = AccentLive.shared
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
@@ -18,7 +20,7 @@ struct PlayerApp: App {
                 .environmentObject(app.profiles.friends)
                 .environmentObject(Settings.shared)
                 .preferredColorScheme(.dark)
-                .tint(Settings.shared.accent.color)
+                .tint(accentLive.color)
                 .onOpenURL { url in
                     // dsoghplayer://friend/<code>, or a website friend link
                     let s = url.absoluteString
@@ -60,6 +62,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         Notifier.register()
         Notifier.shared.start()
+        AccentLive.shared.apply(Settings.shared.accent)
         // iOS often closes the app without telling it: clear what the last run played
         if Settings.shared.cleanOnClose { TrackCache.wipeStreamed(before: Date()) }
         return true
@@ -90,7 +93,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
 enum Theme {
     /// the highlight color you picked (Settings › Appearance)
-    static var accent: Color { AccentChoice.current.color }
+    static var accent: Color { AccentStore.color }
     static let accent2 = Color(red: 140 / 255, green: 70 / 255, blue: 255 / 255)
     static let bg = Color(red: 14 / 255, green: 14 / 255, blue: 18 / 255)
     static let card = Color(red: 28 / 255, green: 28 / 255, blue: 35 / 255)

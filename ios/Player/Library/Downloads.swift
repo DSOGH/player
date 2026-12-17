@@ -460,6 +460,8 @@ struct DownloadMark: View {
 
 /// Everything saved for offline
 struct DownloadsView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @ObservedObject private var downloads = DownloadStore.shared
     @EnvironmentObject var player: PlayerController
     @State private var query = ""

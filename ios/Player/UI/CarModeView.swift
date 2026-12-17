@@ -4,6 +4,8 @@ import SwiftUI
 /// Car mode: huge buttons, big text, nothing fiddly. Opens by itself when the phone connects to a car
 /// (CarPlay or car Bluetooth) if that's switched on in Settings. The screen stays on while it's open.
 struct CarModeView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var clock: PlaybackClock
     @EnvironmentObject var library: LibraryStore

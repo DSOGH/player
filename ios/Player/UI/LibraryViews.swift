@@ -3,6 +3,8 @@ import SwiftUI
 /// "Your Library", Spotify-style: Liked Songs pinned on top, your playlists, the server's playlists,
 /// artists and albums, with filter chips.
 struct LibraryView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var app: AppModel
     @EnvironmentObject var profiles: ProfileStore
@@ -238,6 +240,8 @@ struct AlbumsView: View {
 }
 
 struct AlbumDetailView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     let album: Album
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var player: PlayerController
@@ -506,6 +510,8 @@ struct GenresView: View {
 }
 
 struct SearchView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var player: PlayerController
     @State private var query = ""
@@ -727,6 +733,8 @@ struct UserPlaylistView: View {
 
 /// Search the library and add songs to one of your playlists
 struct AddSongsSheet: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     let playlistId: String
     @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) private var dismiss

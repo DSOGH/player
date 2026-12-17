@@ -3,6 +3,8 @@ import SwiftUI
 // MARK: - Replay: your listening, any time (not just once a year)
 
 struct ReplayView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var player: PlayerController
     @State private var period = 0
@@ -119,6 +121,8 @@ struct ReplayView: View {
 
 /// The Replay card on Home
 struct ReplayBanner: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var library: LibraryStore
 
     var body: some View {

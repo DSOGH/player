@@ -220,6 +220,8 @@ struct AlbumShelf: View {
 
 /// The big "start the DJ" card
 struct DJCard: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var settings: Settings
@@ -285,6 +287,8 @@ struct DJCard: View {
 
 /// Spotify-style shortcuts at the top of Home: Liked Songs and your playlists
 struct QuickGrid: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var library: LibraryStore
 
     private struct Item: Identifiable {
@@ -330,6 +334,8 @@ struct QuickGrid: View {
 
 /// Friends listening right now, at a glance (tap one to open your chat)
 struct FriendsListeningShelf: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var friends: FriendsService
     @EnvironmentObject var app: AppModel
 

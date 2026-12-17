@@ -2,6 +2,8 @@ import CoreImage
 import SwiftUI
 
 struct NowPlayingView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     /// true when it's a pane next to the library (unfolded / big screens): no dismissing
     var embedded = false
     @EnvironmentObject var player: PlayerController
@@ -470,6 +472,8 @@ func statusPillRoom(top: CGFloat, height: CGFloat) -> CGFloat {
 
 /// Seek bar with the mix marked on it
 struct Scrubber: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var clock: PlaybackClock
     @State private var dragging: Double?
@@ -528,6 +532,8 @@ struct Scrubber: View {
 
 /// "Next: Blend · 32 beats · 124 BPM in 0:12" — tap to open the DJ Booth, hold for the transition mode
 struct MixChip: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var clock: PlaybackClock
     @EnvironmentObject var settings: Settings
@@ -689,6 +695,8 @@ struct ModePill: View {
 
 /// "Next: the ends · Crossfade  in 0:12  [Hear it]" — slides in under the player
 struct NextHint: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var clock: PlaybackClock
     let open: () -> Void

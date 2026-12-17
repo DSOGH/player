@@ -2,6 +2,8 @@ import SwiftUI
 
 /// What the DJ will do next and when: both decks, the move, the countdown and the plan step by step.
 struct DJBoothView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var clock: PlaybackClock
     @EnvironmentObject var settings: Settings
@@ -222,6 +224,8 @@ struct DeckCard: View {
 
 /// The playing song in the booth: drag along its energy to move through it, with play/pause and the times
 struct BoothTransport: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var clock: PlaybackClock
     @State private var dragging: Double?
