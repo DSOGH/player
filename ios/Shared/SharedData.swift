@@ -32,15 +32,37 @@ enum SharedBox {
         return ids.filter { !$0.contains("*") && seen.insert($0).inserted }
     }
 
-    /// the app groups and team in a bundle's embedded.mobileprovision
-    private static func profile(_ bundle: URL) -> (groups: [String], teams: [String]) {
+    /// a bundle's embedded.mobileprovision, as a dictionary
+    private static func provision(_ bundle: URL) -> [String: Any]? {
         guard let d = try? Data(contentsOf: bundle.appendingPathComponent("embedded.mobileprovision")),
               let s = d.range(of: Data("<?xml".utf8)),
-              let e = d.range(of: Data("</plist>".utf8), in: s.lowerBound..<d.endIndex),
-              let p = try? PropertyListSerialization.propertyList(from: d.subdata(in: s.lowerBound..<e.upperBound), format: nil) as? [String: Any]
-        else { return ([], []) }
+              let e = d.range(of: Data("</plist>".utf8), in: s.lowerBound..<d.endIndex)
+        else { return nil }
+        return try? PropertyListSerialization.propertyList(from: d.subdata(in: s.lowerBound..<e.upperBound), format: nil) as? [String: Any]
+    }
+
+    /// the app groups and team in a bundle's embedded.mobileprovision
+    private static func profile(_ bundle: URL) -> (groups: [String], teams: [String]) {
+        guard let p = provision(bundle) else { return ([], []) }
         let ent = p["Entitlements"] as? [String: Any]
         return ((ent?["com.apple.security.application-groups"] as? [String]) ?? [], (p["TeamIdentifier"] as? [String]) ?? [])
+    }
+
+    /// How SideStore signed the widget. With "Keep App Extensions (Use Main Profile)" the widget is signed as if it
+    /// were Player itself, and iOS then doesn't run its buttons (or, it seems, Player's Siri actions).
+    enum WidgetSigning { case own, sharesPlayers, noWidget, unknown }
+
+    static var widgetSigning: WidgetSigning {
+        guard let plugins = Bundle.main.builtInPlugInsURL,
+              let appex = (try? FileManager.default.contentsOfDirectory(at: plugins, includingPropertiesForKeys: nil))?
+                .first(where: { $0.pathExtension == "appex" })
+        else { return .noWidget }
+        guard let bid = NSDictionary(contentsOf: appex.appendingPathComponent("Info.plist"))?["CFBundleIdentifier"] as? String,
+              let appId = (provision(appex)?["Entitlements"] as? [String: Any])?["application-identifier"] as? String
+        else { return .unknown }
+        if appId.hasSuffix("." + bid) { return .own }
+        if let main = Bundle.main.bundleIdentifier, appId.hasSuffix("." + main) { return .sharesPlayers }
+        return .unknown
     }
 
     /// which group is in use (for the Siri & Shortcuts page)

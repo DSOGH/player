@@ -715,6 +715,8 @@ struct SiriSettingsPage: View {
 
     var body: some View {
         List {
+            SideStoreSigningNote()
+
             Section {
                 ForEach(phrases, id: \.1) { p in
                     Label(p.1, systemImage: p.0)
@@ -769,6 +771,14 @@ struct SiriSettingsPage: View {
                 LabeledContent("Installed as", value: Bundle.main.bundleIdentifier ?? "?")
                     .textSelection(.enabled)
                 LabeledContent("Widget sharing", value: SharedBox.available ? "Working (\(SharedBox.groupInUse ?? ""))" : "Off")
+                LabeledContent("Widget signed with", value: {
+                    switch SharedBox.widgetSigning {
+                    case .own: return "Its own App ID"
+                    case .sharesPlayers: return "Player's profile"
+                    case .noWidget: return "No widget installed"
+                    case .unknown: return "Unknown"
+                    }
+                }())
                 LabeledContent("Version", value: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "?")
             } header: {
                 Text("Details")
@@ -806,6 +816,28 @@ struct SiriSettingsPage: View {
 }
 
 /// How the Home Screen widgets look and what Quick Play's buttons start
+/// Shown when SideStore signed the widget with Player's profile ("Use Main Profile"):
+/// iOS then doesn't run the widget's buttons, and seemingly not Player's Siri actions either.
+struct SideStoreSigningNote: View {
+    var body: some View {
+        if SharedBox.widgetSigning == .sharesPlayers {
+            Section {
+                Label {
+                    Text("SideStore installed Player with “Keep App Extensions (Use Main Profile)”. With that, iOS ignores the widget buttons, and likely Siri too.")
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                }
+                Text("To fix it, update Player in SideStore and pick “Keep App Extensions (Register App ID for Each Extension)”. Your music, playlists and sign-in stay. It uses one more of the 10 App IDs a free Apple ID gets each week.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.text2)
+            } header: {
+                Text("Widget buttons and Siri")
+            }
+            .listRowBackground(Theme.card)
+        }
+    }
+}
+
 struct WidgetSettingsPage: View {
     @EnvironmentObject var settings: Settings
     @EnvironmentObject var library: LibraryStore
@@ -817,6 +849,7 @@ struct WidgetSettingsPage: View {
 
     var body: some View {
         Page(title: "Widgets") {
+            SideStoreSigningNote()
             Section {
                 Picker("Look", selection: $settings.widgetLook) {
                     Text("Album colors").tag("artwork")
