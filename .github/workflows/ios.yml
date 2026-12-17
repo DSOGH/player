@@ -66,6 +66,7 @@ jobs:
           RH_KEY: ${{ secrets.ROUTINEHUB_API_KEY }}
         run: |
           python3 tools/make_shortcuts.py build/shortcuts-unsigned
+          RH_KEY=$(printf '%s' "$RH_KEY" | tr -d '[:space:]')
           out=build/Release-iphoneos/Player.app/Shortcuts
           mkdir -p "$out"
           for f in build/shortcuts-unsigned/*.shortcut; do
@@ -81,7 +82,8 @@ jobs:
               if [ "$code" = "200" ] && [ "$(head -c 4 "$out/$n")" = "AEA1" ]; then
                 echo "signed $n with HubSign"
               else
-                echo "::warning title=Shortcut signing::HubSign could not sign $n (HTTP $code)"
+                why=$(head -c 300 "$out/$n" | tr -d '\000' | tr '\n' ' ')
+                echo "::warning title=Shortcut signing::HubSign could not sign $n (HTTP $code) $why"
                 rm -f "$out/$n"
               fi
             else
