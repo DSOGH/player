@@ -46,6 +46,12 @@ struct UserPlaylist: Codable, Identifiable, Hashable {
     var created: Double
     var updated: Double
     var desc: String?
+    /// a cover you picked (small JPEG, base64): goes to your other devices; a sharp copy stays on this phone
+    var cover: String?
+    /// friends and the other people on this Plex server can see it
+    var isPublic: Bool?
+    /// the order before the DJ sorted it, for Undo (stays on this phone)
+    var undoOrder: [String]?
 
     static func make(_ name: String, trackIds: [String] = []) -> UserPlaylist {
         let now = Date().timeIntervalSince1970 * 1000
@@ -162,8 +168,24 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var text: String?
     var note: String?
     var song: SharedSong?
+    /// a playlist someone sent
+    var pl: PlaylistWire?
     var state: String?
     var id: String { mid }
+}
+
+/// A playlist as it travels: in a chat, in a link, or as a friend's public playlist.
+/// Songs go as [website id, title, artist] so they're found on the same server instantly and by name on another.
+struct PlaylistWire: Codable, Hashable, Identifiable {
+    var i: String                // the playlist's id on its owner's side
+    var n: String                // name
+    var o: String?               // whose it is
+    var at: Double?              // last change (ms since 1970)
+    var c: String?               // small cover (base64 JPEG)
+    var total: Int?              // songs in it (z can hold fewer, to fit in a message)
+    var z: String?               // base64 gzip of JSON [[id, title, artist], ...]
+    var ids: [String]?           // website song ids only (people on this same Plex server)
+    var id: String { (o ?? "") + "/" + i }
 }
 
 struct FriendsState: Codable {

@@ -68,8 +68,20 @@ enum CloudStore {
             if let chats = fr.dict("chats") { fr["chats"] = chats.mapValues { (($0 as? [Any]) ?? []).suffix(30).map { $0 } } }
             return fr
         }
+        // listening stats keep their newest months first
+        func recent(_ by: Any?, _ months: Int) -> Any? {
+            guard let by = by as? JSONDict else { return by }
+            return by.mapValues { v -> Any in
+                guard var d = v as? JSONDict, let pl = d.dict("plays") else { return v }
+                let keep = pl.keys.sorted().suffix(months)
+                d["plays"] = pl.filter { keep.contains($0.key) }
+                return d
+            }
+        }
         let tries: [JSONDict] = [
             box,
+            each { var d = $0; d["friends"] = liteFriends(d["friends"]); d["statsBy"] = recent(d["statsBy"], 6); d["trimmed"] = true; return d },
+            each { var d = $0; d["friends"] = liteFriends(d["friends"]); d["statsBy"] = recent(d["statsBy"], 2); d["trimmed"] = true; return d },
             each { var d = $0; d["friends"] = liteFriends(d["friends"]); d["statsBy"] = nil; d["trimmed"] = true; return d },
             each { var d = $0; d["friends"] = liteFriends(d["friends"]); d["statsBy"] = nil; d["bpm"] = [:] as JSONDict; d["plDeleted"] = [:] as JSONDict; d["trimmed"] = true; return d },
         ]
@@ -117,6 +129,9 @@ final class ProfileStore: ObservableObject {
     /// the list from the server has been read at least once since the app opened
     @Published private(set) var remoteChecked = false
     @Published private(set) var lastSaved: Date?
+    /// public playlists of the other people on this Plex server
+    @Published private(set) var publicHere: [PlaylistWire] = []
+    private var pubTask: Task<Void, Never>?
 
     let friends = FriendsService()
     private let fileURL = FileManager.appSupport.appendingPathComponent("profiles.json")
@@ -137,6 +152,40 @@ final class ProfileStore: ObservableObject {
         if let p = profiles.first(where: { $0.id == last }), !p.hasPin { activeId = p.id }
         friends.onChange = { [weak self] in self?.schedulePush() }
         friends.onCloudPing = { [weak self] in Task { await self?.pull(force: true) } }
+        friends.publicLists = { [weak self] in self?.myPublicWires() ?? [] }
+    }
+
+    // MARK: - public playlists
+
+    private func myPublicWires() -> [PlaylistWire] {
+        library.user.playlists.filter { $0.isPublic == true }.map { library.wire($0, owner: active?.name, limit: 2000) }
+    }
+
+    /// after any change: friends get public playlists that are new or changed, and hear about ones made private
+    private func publicChanged() {
+        pubTask?.cancel()
+        pubTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.sendPublic()
+        }
+    }
+
+    private func sendPublic() {
+        guard let pid = activeId, friends.ready else { return }
+        let key = "publishedPlaylists-\(pid)"
+        var sent = (UserDefaults.standard.dictionary(forKey: key) as? [String: Double]) ?? [:]
+        let lists = library.user.playlists.filter { $0.isPublic == true }
+        for p in lists where sent[p.id] != p.updated {
+            friends.publish(library.wire(p, owner: active?.name, limit: 2000))
+            sent[p.id] = p.updated
+        }
+        let live = Set(lists.map(\.id))
+        for id in sent.keys where !live.contains(id) {
+            friends.unpublish(id)
+            sent[id] = nil
+        }
+        UserDefaults.standard.set(sent, forKey: key)
     }
 
     private func save() {
@@ -145,7 +194,10 @@ final class ProfileStore: ObservableObject {
 
     /// called once the library is loaded: open the profile chosen last time
     func start() {
-        library.onUserChange = { [weak self] in self?.schedulePush() }
+        library.onUserChange = { [weak self] in
+            self?.schedulePush()
+            self?.publicChanged()
+        }
         if let p = active { open(p) }
     }
 
@@ -273,6 +325,18 @@ final class ProfileStore: ObservableObject {
 
     private func listRemote(_ box: JSONDict) {
         let mine = Set(profiles.map(\.cid))
+        let me = active?.cid
+        publicHere = (box.dict("profiles") ?? [:]).values.flatMap { v -> [PlaylistWire] in
+            guard let d = v as? JSONDict, let cid = d.string("cid"), cid != me else { return [] }
+            let owner = d.dict("profile")?.string("name")
+            return d.dicts("playlists").compactMap { raw -> PlaylistWire? in
+                guard (raw["public"] as? Bool) == true, let id = raw.string("id") else { return nil }
+                let ids = raw.strings("trackIds")
+                return PlaylistWire(i: id, n: raw.string("name") ?? "Playlist", o: owner?.isEmpty == false ? owner : "Listener",
+                                    at: raw.double("updated"), c: raw.string("cover"), total: ids.count, z: nil, ids: ids)
+            }
+        }
+        .sorted { ($0.at ?? 0) > ($1.at ?? 0) }
         remote = (box.dict("profiles") ?? [:]).values.compactMap { v -> RemoteProfile? in
             guard let d = v as? JSONDict, let cid = d.string("cid"), !mine.contains(cid) else { return nil }
             let pr = d.dict("profile") ?? [:]
@@ -324,11 +388,15 @@ final class ProfileStore: ObservableObject {
             listRemote(box)
             var profilesBox = box.dict("profiles") ?? [:]
             let before = profilesBox[p.cid] as? JSONDict
+            readStats(before?.dict("statsBy"))
             if let before {
                 let fromOther = (before.string("did").map { $0 != Device.id }) ?? (before.string("device") != Device.name)
                 if fromOther, (before.double("at") ?? 0) > library.user.pulledAt { apply(before, to: p) }
             }
-            guard dirty || before == nil || library.user.pushedAt == 0 else { cloudError = nil; return }
+            // new listens go up every few hours, even when nothing else changed
+            let pushedSec = library.user.pushedAt / 1000
+            let statsDue = (library.user.plays.last?.t ?? 0) > pushedSec && Date().timeIntervalSince1970 - pushedSec > 3 * 3600
+            guard dirty || statsDue || before == nil || library.user.pushedAt == 0 else { cloudError = nil; return }
             let entry = snapshot(active ?? p, before: before)
             profilesBox[p.cid] = entry
             box["profiles"] = profilesBox
@@ -374,6 +442,8 @@ final class ProfileStore: ObservableObject {
             d["created"] = pl.created
             d["updated"] = pl.updated
             if let desc = pl.desc { d["desc"] = desc }
+            d["cover"] = pl.cover
+            d["public"] = pl.isPublic == true ? true : nil
             return d
         }
         var dead = before?.dict("plDeleted") ?? [:]
@@ -382,7 +452,53 @@ final class ProfileStore: ObservableObject {
         e["likes"] = u.likes
         if let f = friends.exportData() { e["friends"] = f }
         if e["settings"] == nil { e["settings"] = JSONDict() }
+        e["statsBy"] = statsBy(before?.dict("statsBy"))
         return e
+    }
+
+    // MARK: - listening stats (Replay)
+
+    /// One entry per device, the same as the website keeps:
+    /// {deviceId: {name, at, plays: {"2026-12": [[songId, startedAt, seconds], ...]}}}.
+    /// This phone sends its last 12 months only, so the save on Plex stays small.
+    private func statsBy(_ old: JSONDict?) -> JSONDict {
+        var by = old ?? [:]
+        let since = Date().timeIntervalSince1970 - 365 * 86400
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyy-MM"
+        var ids: [String: String] = [:]
+        var months: [String: [[Any]]] = [:]
+        for p in library.user.plays where p.t >= since {
+            let w = ids[p.k] ?? Codec.webTrackId(server: library.serverId, key: p.k)
+            ids[p.k] = w
+            let secs = library.trackById[p.k].map { Int($0.duration.rounded()) } ?? 180
+            months[f.string(from: Date(timeIntervalSince1970: p.t)), default: []].append([w, Int(p.t), secs])
+        }
+        by[Device.id] = ["name": Device.name, "at": Date().timeIntervalSince1970 * 1000, "plays": months] as JSONDict
+        // only the 8 devices heard from most recently
+        if by.count > 8 {
+            let keep = by.sorted { (($0.value as? JSONDict)?.double("at") ?? 0) > (($1.value as? JSONDict)?.double("at") ?? 0) }.prefix(8)
+            by = Dictionary(keep.map { ($0.key, $0.value) }, uniquingKeysWith: { a, _ in a })
+        }
+        return by
+    }
+
+    /// listens your other devices saved: shown in Replay and On repeat (kept in memory, not stored again here)
+    private func readStats(_ by: JSONDict?) {
+        var out: [Play] = []
+        for (did, v) in by ?? [:] where did != Device.id {
+            guard let months = (v as? JSONDict)?.dict("plays") else { continue }
+            for (_, arr) in months {
+                for e in (arr as? [Any]) ?? [] {
+                    guard let row = e as? [Any], row.count >= 2, let w = row[0] as? String, let k = library.webIdToKey[w],
+                          let t = (row[1] as? NSNumber)?.doubleValue else { continue }
+                    out.append(Play(k: k, t: t))
+                }
+            }
+        }
+        library.setCloudPlays(out)
     }
 
     /// merge another device's copy into this phone: nothing here is thrown away, newer wins per playlist
@@ -409,10 +525,15 @@ final class ProfileStore: ObservableObject {
                 guard let id = raw.string("id") else { continue }
                 let updated = raw.double("updated") ?? 0
                 if let t = dead[id], t >= updated { continue }
-                let pl = UserPlaylist(id: id, name: raw.string("name") ?? "Playlist", trackIds: raw.strings("trackIds"),
+                var pl = UserPlaylist(id: id, name: raw.string("name") ?? "Playlist", trackIds: raw.strings("trackIds"),
                                       created: raw.double("created") ?? updated, updated: updated, desc: raw.string("desc"))
+                pl.cover = raw.string("cover")
+                pl.isPublic = (raw["public"] as? Bool) == true ? true : nil
                 if let i = u.playlists.firstIndex(where: { $0.id == id }) {
-                    if updated > u.playlists[i].updated { u.playlists[i] = pl }
+                    if updated > u.playlists[i].updated {
+                        if Set(u.playlists[i].trackIds) == Set(pl.trackIds) { pl.undoOrder = u.playlists[i].undoOrder }
+                        u.playlists[i] = pl
+                    }
                 } else {
                     u.playlists.append(pl)
                 }

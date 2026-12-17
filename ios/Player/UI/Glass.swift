@@ -2,11 +2,15 @@ import SwiftUI
 
 /// Apple's Liquid Glass on iOS 26 (when the app is built with an Xcode that has it), and a frosted-glass
 /// look that matches it everywhere else: blurred material, a hint of color, and a thin light edge on top.
+/// The app keeps iOS's classic navigation (titles that fly into the back button), and then the matching
+/// frosted glass is used everywhere too.
+let classicDesign = Bundle.main.object(forInfoDictionaryKey: "UIDesignRequiresCompatibility") as? Bool == true
+
 extension View {
     @ViewBuilder
     func glassSurface<S: Shape>(_ shape: S, tint: Color? = nil, interactive: Bool = false) -> some View {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), !classicDesign {
             self.glassEffect(Glass.regular.tint(tint?.opacity(0.35)).interactive(interactive), in: shape)
         } else {
             frosted(shape, tint: tint)

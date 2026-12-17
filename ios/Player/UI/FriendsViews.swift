@@ -474,6 +474,7 @@ struct FriendsView: View {
 
     private func preview(_ m: ChatMessage) -> String {
         if let s = m.song { return "♫ \(s.title) · \(s.artist)" }
+        if let pl = m.pl { return "🎶 Playlist · \(pl.n)" }
         return m.text ?? ""
     }
 
@@ -594,6 +595,7 @@ struct ChatView: View {
     @EnvironmentObject var friends: FriendsService
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var player: PlayerController
+    @EnvironmentObject var profiles: ProfileStore
     @State private var draft = ""
     @State private var renaming = false
     @State private var nick = ""
@@ -653,6 +655,8 @@ struct ChatView: View {
             VStack(alignment: me ? .trailing : .leading, spacing: 4) {
                 if let s = m.song {
                     songCard(s, note: m.note, mine: me)
+                } else if let pl = m.pl {
+                    playlistCard(pl, mine: me)
                 } else if let t = m.text {
                     Text(t)
                         .padding(.horizontal, 14).padding(.vertical, 9)
@@ -667,6 +671,28 @@ struct ChatView: View {
             }
             if !me { Spacer(minLength: 50) }
         }
+    }
+
+    private func playlistCard(_ pl: PlaylistWire, mine: Bool) -> some View {
+        var w = pl
+        if w.o == nil { w.o = mine ? "You" : friend?.shownName }
+        let quick = library.resolveQuick(w)
+        return NavigationLink(value: Route.shared(w)) {
+            HStack(spacing: 12) {
+                CoverOrMosaic(cover: w.c, tracks: { quick }, size: 64)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Playlist").font(.caption2.weight(.semibold)).foregroundStyle(Theme.accent)
+                    Text(w.n).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    Text("\(w.total ?? 0) songs").font(.caption).foregroundStyle(Theme.text2)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Theme.text3)
+            }
+            .padding(10)
+            .frame(maxWidth: 300)
+            .background(mine ? Theme.accent.opacity(0.25) : Theme.card2, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
     }
 
     private func songCard(_ s: SharedSong, note: String?, mine: Bool) -> some View {
@@ -704,11 +730,20 @@ struct ChatView: View {
 
     private var composer: some View {
         HStack(spacing: 10) {
-            if let t = player.current, let f = friend {
+            if let f = friend, player.current != nil || !library.userPlaylists.isEmpty {
                 Menu {
-                    Button { friends.sendSong(f, t) } label: { Label("Send “\(t.title)”", systemImage: "music.note") }
-                    Button { friends.sendSong(f, t, at: player.position) } label: {
-                        Label("Send from \(formatTime(player.position))", systemImage: "clock")
+                    if let t = player.current {
+                        Button { friends.sendSong(f, t) } label: { Label("Send “\(t.title)”", systemImage: "music.note") }
+                        Button { friends.sendSong(f, t, at: player.position) } label: {
+                            Label("Send from \(formatTime(player.position))", systemImage: "clock")
+                        }
+                    }
+                    if !library.userPlaylists.isEmpty {
+                        Menu {
+                            ForEach(library.userPlaylists) { p in
+                                Button(p.name) { friends.sendPlaylist(f, library.wire(p, owner: profiles.active?.name, limit: 2000)) }
+                            }
+                        } label: { Label("Send a playlist", systemImage: "music.note.list") }
                     }
                 } label: {
                     Image(systemName: "music.note.list").font(.title3).frame(width: 38, height: 38).background(Theme.card2, in: Circle())

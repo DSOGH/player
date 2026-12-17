@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 /// "Your Library", Spotify-style: Liked Songs pinned on top, your playlists, the server's playlists,
@@ -8,6 +9,7 @@ struct LibraryView: View {
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var app: AppModel
     @EnvironmentObject var profiles: ProfileStore
+    @EnvironmentObject var friends: FriendsService
     @ObservedObject private var downloads = DownloadStore.shared
     @State private var filter: Filter?
     @State private var sort: Sort = .recent
@@ -41,8 +43,21 @@ struct LibraryView: View {
                 .listRowBackground(Color.clear)
                 ForEach(sortedUser) { p in
                     NavigationLink(value: Route.userPlaylist(p.id)) {
-                        row(title: p.name, sub: "Playlist · \(profiles.active?.name ?? "You")") {
-                            PlaylistMosaic(tracks: library.tracks(in: p), size: 58)
+                        row(title: p.name, sub: "Playlist · \(profiles.active?.name ?? "You")\(p.isPublic == true ? " · Public" : "")") {
+                            PlaylistCover(playlist: p, size: 58)
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                }
+                // public playlists from friends and the other people on this server
+                ForEach(PublicPlaylistsShelf.all(friends: friends, profiles: profiles)) { w in
+                    NavigationLink(value: Route.shared(w)) {
+                        row(title: w.n, sub: "Playlist · \(w.o ?? "A friend")") {
+                            CoverOrMosaic(cover: w.c, tracks: { library.resolveQuick(w) }, size: 58)
+                                .overlay(alignment: .bottomTrailing) {
+                                    Image(systemName: "globe").font(.system(size: 10, weight: .bold)).padding(4)
+                                        .background(.black.opacity(0.55), in: Circle()).padding(3)
+                                }
                         }
                     }
                     .listRowBackground(Color.clear)
@@ -271,7 +286,16 @@ struct AlbumDetailView: View {
                     PillButton(title: "Shuffle", icon: "shuffle") { player.play(tracks, from: album.title, shuffle: true) }
                     PillButton(title: "DJ Set", icon: "dial.medium.fill") { player.playDJSet(tracks, from: "\(album.title) · DJ set") }
                 }
-                DownloadToggle(listId: "album:\(album.id)", title: album.title, thumb: album.thumb, tracks: tracks)
+                HStack(spacing: 10) {
+                    DownloadToggle(listId: "album:\(album.id)", title: album.title, thumb: album.thumb, tracks: tracks)
+                    Button { AppModel.shared.addToPlaylist = TrackList(tracks) } label: {
+                        Label("Add to playlist", systemImage: "text.badge.plus").font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14).frame(height: 34)
+                            .glassSurface(Capsule(), interactive: true)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .disabled(tracks.isEmpty)
+                }
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
@@ -297,6 +321,16 @@ struct AlbumDetailView: View {
         .scrollContentBackground(.hidden)
         .background(LinearGradient(colors: [tint.opacity(0.55), Theme.bg], startPoint: .top, endPoint: .center).ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button { AppModel.shared.addToPlaylist = TrackList(tracks) } label: { Label("Add album to playlist", systemImage: "text.badge.plus") }
+                    Button { player.playNext(tracks) } label: { Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") }
+                    Button { player.addToQueue(tracks) } label: { Label("Add to queue", systemImage: "text.append") }
+                } label: { Image(systemName: "ellipsis.circle") }
+                .disabled(tracks.isEmpty)
+            }
+        }
         .task(id: album.id) {
             guard let thumb = album.thumb, let ep = AppModel.shared.endpoint,
                   let img = await ImageCache.shared.image(thumb, size: 600, ep: ep) else { return }
@@ -429,7 +463,7 @@ struct PlaylistsView: View {
         List(library.userPlaylists) { p in
             NavigationLink(value: Route.userPlaylist(p.id)) {
                 HStack(spacing: 12) {
-                    PlaylistMosaic(tracks: library.tracks(in: p), size: 56)
+                    PlaylistCover(playlist: p, size: 56)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(p.name)
                         Text("\(p.trackIds.count) songs").font(.caption).foregroundStyle(Theme.text2)
@@ -638,45 +672,39 @@ struct LikedSongsView: View {
 // MARK: - your playlists
 
 struct UserPlaylistView: View {
+    /// redraws when the accent color moves (RGB / Album colors)
+    @ObservedObject private var accentLive = AccentLive.shared
     let id: String
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var profiles: ProfileStore
+    @EnvironmentObject var app: AppModel
     @Environment(\.dismiss) private var dismiss
+    @StateObject private var dj = PlaylistDJ()
     @State private var renaming = false
     @State private var name = ""
     @State private var adding = false
     @State private var confirmDelete = false
+    @State private var pickingCover = false
+    @State private var coverItem: PhotosPickerItem?
+    @State private var sending = false
+    @State private var suggestSeed = 0
+    @State private var sugg: [Track] = []
 
     var body: some View {
         if let p = library.userPlaylist(id) {
             let tracks = library.tracks(in: p)
             List {
-                VStack(spacing: 12) {
-                    PlaylistMosaic(tracks: tracks, size: 210).shadow(color: .black.opacity(0.5), radius: 24, y: 10)
-                    Text(p.name).font(.title2.bold()).multilineTextAlignment(.center)
-                    HStack(spacing: 6) {
-                        if let a = profiles.active { ProfileAvatar(profile: a, size: 20) }
-                        Text("\(profiles.active?.name ?? "You") · \(tracks.count) songs · \(Int(tracks.reduce(0) { $0 + $1.duration } / 60)) min")
-                            .font(.caption).foregroundStyle(Theme.text2)
-                    }
-                    HStack(spacing: 10) {
-                        PillButton(title: "Play", icon: "play.fill", filled: true) { player.play(tracks, from: p.name) }
-                        PillButton(title: "Shuffle", icon: "shuffle") { player.play(tracks, from: p.name, shuffle: true) }
-                        PillButton(title: "DJ Set", icon: "dial.medium.fill") { player.playDJSet(tracks, from: "\(p.name) · DJ set") }
-                    }
-                    .disabled(tracks.isEmpty)
-                    DownloadToggle(listId: "user:\(p.id)", title: p.name, thumb: tracks.first?.thumb, tracks: tracks)
-                    Button { adding = true } label: {
-                        Label("Add songs", systemImage: "plus").font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 16).padding(.vertical, 8).overlay(Capsule().stroke(.white.opacity(0.4)))
-                    }
-                    .buttonStyle(.plain)
+                header(p, tracks)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                if let text = dj.progress {
+                    djProgress(text).listRowBackground(Color.clear).listRowSeparator(.hidden)
+                } else if p.undoOrder != nil {
+                    undoBanner.listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
                 ForEach(Array(tracks.enumerated()), id: \.offset) { i, t in
                     Button { player.play(tracks, start: i, from: p.name) } label: { TrackRow(track: t) }
                         .buttonStyle(.plain)
@@ -701,20 +729,14 @@ struct UserPlaylistView: View {
                         pl.trackIds = known + other
                     }
                 }
+                suggested(p)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(LinearGradient(colors: [Theme.accent2.opacity(0.4), Theme.bg], startPoint: .top, endPoint: .center).ignoresSafeArea())
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Menu {
-                        Button { name = p.name; renaming = true } label: { Label("Rename", systemImage: "pencil") }
-                        Button { adding = true } label: { Label("Add songs", systemImage: "plus") }
-                        EditButton()
-                        Button(role: .destructive) { confirmDelete = true } label: { Label("Delete playlist", systemImage: "trash") }
-                    } label: { Image(systemName: "ellipsis.circle") }
-                }
+                ToolbarItem(placement: .navigationBarTrailing) { menu(p) }
             }
             .alert("Rename playlist", isPresented: $renaming) {
                 TextField("Name", text: $name)
@@ -722,16 +744,202 @@ struct UserPlaylistView: View {
                 Button("Cancel", role: .cancel) {}
             }
             .confirmationDialog("Delete “\(p.name)”?", isPresented: $confirmDelete, titleVisibility: .visible) {
-                Button("Delete", role: .destructive) { library.deletePlaylist(id); dismiss() }
+                Button("Delete", role: .destructive) { PlaylistCovers.remove(p.cover); library.deletePlaylist(id); dismiss() }
             }
             .sheet(isPresented: $adding) { AddSongsSheet(playlistId: id) }
+            .sheet(isPresented: $sending) { SendPlaylistSheet(playlistId: id) }
+            .photosPicker(isPresented: $pickingCover, selection: $coverItem, matching: .images)
+            .onChange(of: coverItem) { item in
+                guard let item else { return }
+                Task {
+                    defer { coverItem = nil }
+                    guard let d = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: d),
+                          let small = PlaylistCovers.save(img) else {
+                        app.showToast("Couldn’t use that picture")
+                        return
+                    }
+                    let old = library.userPlaylist(id)?.cover
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { library.editPlaylist(id) { $0.cover = small } }
+                    if old != small { PlaylistCovers.remove(old) }
+                }
+            }
+            .task(id: "\(p.trackIds.count)|\(p.trackIds.last ?? "")|\(suggestSeed)") {
+                let list = library.suggestions(for: p, count: 10, seed: suggestSeed)
+                withAnimation(.easeOut(duration: 0.25)) { sugg = list }
+            }
         } else {
             Text("This playlist was deleted.").foregroundStyle(Theme.text2).frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.bg)
         }
     }
+
+    @ViewBuilder
+    private func header(_ p: UserPlaylist, _ tracks: [Track]) -> some View {
+        VStack(spacing: 12) {
+            Button { pickingCover = true } label: {
+                PlaylistCover(playlist: p, size: 210)
+                    .overlay(alignment: .bottomTrailing) {
+                        Image(systemName: "camera.fill").font(.caption.bold()).padding(8)
+                            .glassSurface(Circle()).padding(8)
+                            .opacity(p.cover == nil ? 1 : 0)
+                    }
+                    .shadow(color: .black.opacity(0.5), radius: 24, y: 10)
+            }
+            .buttonStyle(PressableStyle(scale: 0.97))
+            .accessibilityLabel("Change cover")
+            Text(p.name).font(.title2.bold()).multilineTextAlignment(.center)
+            HStack(spacing: 6) {
+                if let a = profiles.active { ProfileAvatar(profile: a, size: 20) }
+                Text("\(profiles.active?.name ?? "You") · \(tracks.count) songs · \(Int(tracks.reduce(0) { $0 + $1.duration } / 60)) min")
+                    .font(.caption).foregroundStyle(Theme.text2)
+                if p.isPublic == true {
+                    Label("Public", systemImage: "globe").font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(Theme.accent.opacity(0.25), in: Capsule())
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            HStack(spacing: 10) {
+                PillButton(title: "Play", icon: "play.fill", filled: true) { player.play(tracks, from: p.name) }
+                PillButton(title: "Shuffle", icon: "shuffle") { player.play(tracks, from: p.name, shuffle: true) }
+                PillButton(title: "DJ Set", icon: "dial.medium.fill") { player.playDJSet(tracks, from: "\(p.name) · DJ set") }
+            }
+            .disabled(tracks.isEmpty)
+            DownloadToggle(listId: "user:\(p.id)", title: p.name, thumb: tracks.first?.thumb, tracks: tracks)
+            HStack(spacing: 10) {
+                smallButton("Add songs", "plus") { adding = true }
+                smallButton("DJ order", "wand.and.stars") { dj.run(id, library: library) }
+                    .disabled(tracks.count < 3 || dj.running)
+                    .opacity(tracks.count < 3 ? 0.5 : 1)
+                if let url = PlaylistLink.url(library.wire(p, owner: profiles.active?.name)) {
+                    ShareLink(item: url, subject: Text(p.name), message: Text("🎶 \(p.name) — open it in Player")) {
+                        Image(systemName: "square.and.arrow.up").font(.subheadline.weight(.semibold))
+                            .frame(width: 36, height: 34)
+                            .glassSurface(Capsule(), interactive: true)
+                    }
+                    .buttonStyle(PressableStyle())
+                }
+            }
+        }
+    }
+
+    private func smallButton(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14).frame(height: 34)
+                .glassSurface(Capsule(), interactive: true)
+        }
+        .buttonStyle(PressableStyle())
+    }
+
+    private func djProgress(_ text: String) -> some View {
+        HStack(spacing: 12) {
+            ProgressView(value: dj.fraction).tint(Theme.accent).frame(width: 60)
+            Text(text).font(.footnote).foregroundStyle(Theme.text2).lineLimit(1)
+            Spacer()
+            Button("Stop") { dj.cancel() }.font(.footnote.weight(.semibold))
+        }
+        .padding(12)
+        .glassSurface(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    /// the "back button" after the DJ sorted it
+    private var undoBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "wand.and.stars").foregroundStyle(Theme.accent)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("In DJ order").font(.subheadline.weight(.semibold))
+                Text("Tempo, key and energy flow from song to song").font(.caption2).foregroundStyle(Theme.text2)
+            }
+            Spacer()
+            Button { PlaylistDJ.undo(id, library: library) } label: {
+                Label("Undo", systemImage: "arrow.uturn.backward").font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 12).frame(height: 30).glassSurface(Capsule(), tint: Theme.accent.opacity(0.35), interactive: true)
+            }
+            .buttonStyle(PressableStyle())
+            Button { PlaylistDJ.keep(id, library: library) } label: {
+                Image(systemName: "xmark").font(.caption.bold()).frame(width: 30, height: 30)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Keep this order")
+        }
+        .padding(12)
+        .glassSurface(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    /// songs that would fit, one tap to add
+    @ViewBuilder
+    private func suggested(_ p: UserPlaylist) -> some View {
+        let has = Set(p.trackIds)
+        let list = sugg.filter { !has.contains(library.webId($0)) }
+        if !list.isEmpty {
+            Section {
+                ForEach(list) { t in
+                    HStack {
+                        TrackRow(track: t)
+                        Button {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { _ = library.add([t], to: id) }
+                        } label: {
+                            Image(systemName: "plus.circle").font(.title2).foregroundStyle(.white)
+                        }
+                        .buttonStyle(PressableStyle(scale: 0.85))
+                        .accessibilityLabel("Add to playlist")
+                    }
+                    .listRowBackground(Color.clear)
+                }
+            } header: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Recommended").font(.headline).foregroundStyle(.white)
+                        Text("Based on what’s in this playlist").font(.caption).foregroundStyle(Theme.text2)
+                    }
+                    Spacer()
+                    Button { withAnimation { suggestSeed += 1 } } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise").font(.footnote.weight(.semibold))
+                    }
+                }
+                .textCase(nil)
+                .padding(.top, 18)
+            }
+        }
+    }
+
+    private func menu(_ p: UserPlaylist) -> some View {
+        Menu {
+            Button { adding = true } label: { Label("Add songs", systemImage: "plus") }
+            Button { dj.run(id, library: library) } label: { Label("Put in DJ order", systemImage: "wand.and.stars") }
+                .disabled(dj.running)
+            if p.undoOrder != nil {
+                Button { PlaylistDJ.undo(id, library: library) } label: { Label("Undo DJ order", systemImage: "arrow.uturn.backward") }
+            }
+            EditButton()
+            Divider()
+            Button { pickingCover = true } label: { Label(p.cover == nil ? "Choose cover photo" : "Change cover photo", systemImage: "photo") }
+            if p.cover != nil {
+                Button {
+                    let old = p.cover
+                    withAnimation { library.editPlaylist(id) { $0.cover = nil } }
+                    PlaylistCovers.remove(old)
+                } label: { Label("Use album covers", systemImage: "square.grid.2x2") }
+            }
+            Button { name = p.name; renaming = true } label: { Label("Rename", systemImage: "pencil") }
+            Divider()
+            Button {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                    library.editPlaylist(id) { $0.isPublic = $0.isPublic == true ? nil : true }
+                }
+                app.showToast(p.isPublic == true ? "Only you can see it now" : "Public: friends can see it")
+            } label: {
+                Label(p.isPublic == true ? "Make private" : "Make public", systemImage: p.isPublic == true ? "lock" : "globe")
+            }
+            Button { sending = true } label: { Label("Send to a friend", systemImage: "paperplane") }
+            Divider()
+            Button(role: .destructive) { confirmDelete = true } label: { Label("Delete playlist", systemImage: "trash") }
+        } label: { Image(systemName: "ellipsis.circle") }
+    }
 }
 
-/// Search the library and add songs to one of your playlists
+/// Search the library and add songs (or whole albums) to one of your playlists
 struct AddSongsSheet: View {
     /// redraws when the accent color moves (RGB / Album colors)
     @ObservedObject private var accentLive = AccentLive.shared
@@ -739,33 +947,109 @@ struct AddSongsSheet: View {
     @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var seed = 0
+    @State private var added = 0
+    @State private var sugg: [Track] = []
 
     var body: some View {
         NavigationStack {
-            let inList = Set(library.userPlaylist(playlistId)?.trackIds ?? [])
-            let results = query.isEmpty ? Array(library.history.compactMap { library.trackById[$0] }.prefix(40)) : library.search(query).tracks
+            let p = library.userPlaylist(playlistId)
+            let inList = Set(p?.trackIds ?? [])
             List {
-                if query.isEmpty, !results.isEmpty { Text("Recently played").font(.footnote).foregroundStyle(Theme.text2).listRowBackground(Color.clear) }
-                ForEach(results) { t in
-                    HStack {
-                        TrackRow(track: t)
-                        let has = inList.contains(library.webId(t))
-                        Button { if !has { library.add([t], to: playlistId) } } label: {
-                            Image(systemName: has ? "checkmark.circle.fill" : "plus.circle").font(.title2).foregroundStyle(has ? Theme.accent : .white)
+                if query.isEmpty {
+                    if p != nil {
+                        if !sugg.isEmpty {
+                            Section {
+                                ForEach(sugg) { t in songRow(t, inList) }
+                            } header: {
+                                HStack {
+                                    Text("Suggested").font(.headline).foregroundStyle(.white)
+                                    Spacer()
+                                    Button { withAnimation { seed += 1 } } label: { Image(systemName: "arrow.clockwise") }
+                                }
+                                .textCase(nil)
+                            }
                         }
-                        .buttonStyle(.plain)
                     }
-                    .listRowBackground(Color.clear)
+                    let recent = Array(library.history.compactMap { library.trackById[$0] }.prefix(30))
+                    if !recent.isEmpty {
+                        Section {
+                            ForEach(recent) { t in songRow(t, inList) }
+                        } header: { Text("Recently played").font(.headline).foregroundStyle(.white).textCase(nil) }
+                    }
+                } else {
+                    let r = library.search(query)
+                    if !r.albums.isEmpty {
+                        Section {
+                            ForEach(r.albums.prefix(8)) { a in albumRow(a, inList) }
+                        } header: { Text("Albums").font(.headline).foregroundStyle(.white).textCase(nil) }
+                    }
+                    if !r.tracks.isEmpty {
+                        Section {
+                            ForEach(r.tracks) { t in songRow(t, inList) }
+                        } header: { Text("Songs").font(.headline).foregroundStyle(.white).textCase(nil) }
+                    }
+                    if r.albums.isEmpty, r.tracks.isEmpty {
+                        Text("Nothing found for “\(query)”").foregroundStyle(Theme.text2).listRowBackground(Color.clear)
+                    }
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Theme.bg)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search songs")
-            .navigationTitle("Add songs")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Songs, albums, artists")
+            .navigationTitle(added > 0 ? "Added \(added)" : "Add songs")
+            .task(id: seed) {
+                if let p = library.userPlaylist(playlistId) { sugg = library.suggestions(for: p, count: 15, seed: seed) }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+    }
+
+    private func songRow(_ t: Track, _ inList: Set<String>) -> some View {
+        let has = inList.contains(library.webId(t))
+        return HStack {
+            TrackRow(track: t)
+            Button {
+                if has {
+                    let w = library.webId(t)
+                    library.editPlaylist(playlistId) { pl in pl.trackIds.removeAll { $0 == w } }
+                    added = max(0, added - 1)
+                } else {
+                    added += library.add([t], to: playlistId)
+                }
+            } label: {
+                Image(systemName: has ? "checkmark.circle.fill" : "plus.circle").font(.title2)
+                    .foregroundStyle(has ? Theme.accent : .white)
+                    .contentTransition(.opacity)
+            }
+            .buttonStyle(PressableStyle(scale: 0.85))
+        }
+        .listRowBackground(Color.clear)
+    }
+
+    private func albumRow(_ a: Album, _ inList: Set<String>) -> some View {
+        let songs = library.tracks(in: a)
+        let all = !songs.isEmpty && songs.allSatisfy { inList.contains(library.webId($0)) }
+        return HStack(spacing: 12) {
+            ArtworkView(thumb: a.thumb, size: 120, corner: 6).frame(width: 48, height: 48)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(a.title).font(.body.weight(.medium)).lineLimit(1)
+                Text("Album · \(a.artist) · \(songs.count) songs").font(.caption).foregroundStyle(Theme.text2).lineLimit(1)
+            }
+            Spacer()
+            Button {
+                guard !all else { return }
+                added += library.add(songs, to: playlistId)
+            } label: {
+                Label(all ? "Added" : "Add all", systemImage: all ? "checkmark" : "plus")
+                    .font(.caption.weight(.semibold)).padding(.horizontal, 10).frame(height: 28)
+                    .glassSurface(Capsule(), tint: all ? Theme.accent.opacity(0.35) : nil, interactive: true)
+            }
+            .buttonStyle(PressableStyle())
+        }
+        .listRowBackground(Color.clear)
     }
 }
 
@@ -796,7 +1080,7 @@ struct AddToPlaylistSheet: View {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { dismiss() }
                     } label: {
                         HStack(spacing: 12) {
-                            PlaylistMosaic(tracks: library.tracks(in: p), size: 52)
+                            PlaylistCover(playlist: p, size: 52)
                             VStack(alignment: .leading) {
                                 Text(p.name).foregroundStyle(.white)
                                 Text("\(p.trackIds.count) songs").font(.caption).foregroundStyle(Theme.text2)

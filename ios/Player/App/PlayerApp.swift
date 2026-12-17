@@ -27,6 +27,8 @@ struct PlayerApp: App {
                     if url.scheme == "dsoghplayer", url.host == "chat" {
                         // tapped a ntfy alert: open that chat
                         Notifier.openChat(url.lastPathComponent)
+                    } else if let w = PlaylistLink.parse(url) {
+                        app.open(.shared(w))
                     } else if let song = SongLink.parse(url) {
                         app.openSharedSong(song)
                     } else if FriendsService.parseCode(s) != nil {

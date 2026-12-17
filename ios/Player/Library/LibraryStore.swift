@@ -78,6 +78,7 @@ final class LibraryStore: ObservableObject {
 
     func loadUser(_ id: String?) {
         profileId = id
+        cloudPlays = []
         if let id, let d = try? Data(contentsOf: userURL(id)), let u = try? JSONDecoder().decode(ProfileData.self, from: d) {
             user = u
         } else {
@@ -85,6 +86,25 @@ final class LibraryStore: ObservableObject {
         }
         refreshLikes()
     }
+
+    /// listens from your other devices (the website, other phones, an old install), read from the cloud.
+    /// Only kept in memory: they're in the cloud already, so they take no room on this phone.
+    @Published private(set) var cloudPlays: [Play] = []
+
+    func setCloudPlays(_ plays: [Play]) {
+        // the same listen saved by two devices counts once
+        var seen = Set(user.plays.map { "\($0.k)|\(Int($0.t / 60))" })
+        var out: [Play] = []
+        for x in plays.sorted(by: { $0.t < $1.t }) {
+            let m = Int(x.t / 60)
+            if seen.contains("\(x.k)|\(m - 1)") || seen.contains("\(x.k)|\(m + 1)") { continue }
+            if seen.insert("\(x.k)|\(m)").inserted { out.append(x) }
+        }
+        cloudPlays = out
+    }
+
+    /// every listen this profile has: this phone's and your other devices'
+    var allPlays: [Play] { cloudPlays.isEmpty ? user.plays : user.plays + cloudPlays }
 
     func deleteUser(_ id: String) { try? FileManager.default.removeItem(at: userURL(id)) }
 
@@ -270,7 +290,7 @@ final class LibraryStore: ObservableObject {
         var counts: [String: Int] = [:]
         var r = Replay()
         var seconds = 0.0
-        for p in user.plays where p.t >= from {
+        for p in allPlays where p.t >= from {
             guard let t = trackById[p.k] else { continue }
             counts[p.k, default: 0] += 1
             seconds += t.duration
@@ -296,8 +316,10 @@ final class LibraryStore: ObservableObject {
         return r
     }
 
-    func playCount(_ t: Track) -> Int { user.plays.reduce(0) { $0 + ($1.k == t.id ? 1 : 0) } }
-    func lastPlayed(_ t: Track) -> Date? { user.plays.last { $0.k == t.id }.map { Date(timeIntervalSince1970: $0.t) } }
+    func playCount(_ t: Track) -> Int { allPlays.reduce(0) { $0 + ($1.k == t.id ? 1 : 0) } }
+    func lastPlayed(_ t: Track) -> Date? {
+        allPlays.filter { $0.k == t.id }.map(\.t).max().map { Date(timeIntervalSince1970: $0) }
+    }
 
     // MARK: hidden from the DJ
 
@@ -376,7 +398,7 @@ final class LibraryStore: ObservableObject {
         let since = Date().timeIntervalSince1970 - 30 * 86400
         var counts: [String: Int] = [:]
         var lastPlay: [String: Double] = [:]
-        for p in user.plays.suffix(3000) where p.t >= since {
+        for p in allPlays where p.t >= since {
             counts[p.k, default: 0] += 1
             lastPlay[p.k] = max(lastPlay[p.k] ?? 0, p.t)
         }

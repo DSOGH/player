@@ -14,6 +14,10 @@ final class FriendsService: ObservableObject {
     @Published private(set) var chats: [String: [ChatMessage]] = [:]
     /// the chat on screen (its messages aren't counted as unread)
     @Published var viewing: String? { didSet { if let v = viewing { markRead(v) }; restartPolling() } }
+    /// friends' public playlists, by friend id
+    @Published private(set) var pubs: [String: [PlaylistWire]] = [:]
+    /// your public playlists, as friends should get them (set by the profile store)
+    var publicLists: (() -> [PlaylistWire])?
 
     var onChange: (() -> Void)?
     var onCloudPing: (() -> Void)?
@@ -52,6 +56,7 @@ final class FriendsService: ObservableObject {
 
     private func stateURL(_ id: String) -> URL { FileManager.appSupport.appendingPathComponent("friends-\(id).json") }
     private func chatsURL(_ id: String) -> URL { FileManager.appSupport.appendingPathComponent("chats-\(id).json") }
+    private func pubsURL(_ id: String) -> URL { FileManager.appSupport.appendingPathComponent("friendpubs-\(id).json") }
 
     func load(profileId id: String) {
         unload()
@@ -62,6 +67,7 @@ final class FriendsService: ObservableObject {
         pending = st.pending
         removed = st.removed
         chats = (try? Data(contentsOf: chatsURL(id))).flatMap { try? JSONDecoder().decode([String: [ChatMessage]].self, from: $0) } ?? [:]
+        pubs = (try? Data(contentsOf: pubsURL(id))).flatMap { try? JSONDecoder().decode([String: [PlaylistWire]].self, from: $0) } ?? [:]
         rebuildKeys()
         sig = friendsSig()
         restartPolling()
@@ -80,6 +86,7 @@ final class FriendsService: ObservableObject {
         pending = []
         removed = [:]
         chats = [:]
+        pubs = [:]
         keys = [:]
         selfKids = []
     }
@@ -87,6 +94,12 @@ final class FriendsService: ObservableObject {
     func deleteFiles(profileId id: String) {
         try? FileManager.default.removeItem(at: stateURL(id))
         try? FileManager.default.removeItem(at: chatsURL(id))
+        try? FileManager.default.removeItem(at: pubsURL(id))
+    }
+
+    private func persistPubs() {
+        guard let id = profileId else { return }
+        if let d = try? JSONEncoder().encode(pubs) { try? d.write(to: pubsURL(id), options: .atomic) }
     }
 
     private func persist() {
@@ -214,9 +227,40 @@ final class FriendsService: ObservableObject {
 
     /// once a day, send your profile again, for friends who missed it (the relay keeps messages ~12 hours)
     func refreshProfileIfStale() {
-        guard let id = profileId, myPhoto != nil else { return }
+        guard let id = profileId else { return }
         let last = UserDefaults.standard.double(forKey: "profileSentAt-\(id)")
-        if Date().timeIntervalSince1970 - last > 20 * 3600 { broadcastProfile() }
+        guard Date().timeIntervalSince1970 - last > 20 * 3600 else { return }
+        if myPhoto != nil { broadcastProfile() }
+        // public playlists too, for friends who were away longer than the relay keeps things
+        let lists = publicLists?() ?? []
+        if !lists.isEmpty {
+            for w in lists { publish(w) }
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "profileSentAt-\(id)")
+        }
+    }
+
+    // MARK: - playlists
+
+    /// one of your playlists went public (or changed): every friend gets it
+    func publish(_ w: PlaylistWire, to only: Friend? = nil) {
+        guard me != nil, let d = JSONTools.dict(w) else { return }
+        // a fixed id per playlist: the website shows this as one chat line, however often it's sent again
+        let body: JSONDict = ["type": "pub", "mid": "pub-\(w.i)", "pl": d, "text": "🎶 Made a playlist public: \(w.n) (open it in the Player app)"]
+        for f in only.map({ [$0] }) ?? list { Task { await send(f, body, store: false) } }
+    }
+
+    /// a playlist you made private again (or deleted)
+    func unpublish(_ id: String) {
+        guard me != nil else { return }
+        let body: JSONDict = ["type": "unpub", "mid": "unpub-\(id)", "i": id, "text": "A shared playlist was made private"]
+        for f in list { Task { await send(f, body, store: false) } }
+    }
+
+    /// a playlist into a friend's chat
+    func sendPlaylist(_ f: Friend, _ w: PlaylistWire) {
+        guard let d = JSONTools.dict(w) else { return }
+        let n = w.total ?? 0
+        Task { await send(f, ["type": "playlist", "text": "🎶 \(w.n) · \(n) song\(n == 1 ? "" : "s")", "pl": d]) }
     }
 
     // MARK: - invites
@@ -334,7 +378,9 @@ final class FriendsService: ObservableObject {
         removed[id] = Date().timeIntervalSince1970 * 1000
         list.removeAll { $0.id == id }
         chats[id] = nil
+        pubs[id] = nil
         persistChats()
+        persistPubs()
         save()
     }
 
@@ -390,13 +436,14 @@ final class FriendsService: ObservableObject {
         switch type {
         case "song": what = "sent you a song"
         case "hello": what = "added you as a friend"
+        case "playlist": what = "sent you a playlist"
         default: what = "sent you a message"
         }
         var r = URLRequest(url: url, timeoutInterval: 15)
         r.httpMethod = "POST"
         r.httpBody = Data("\(who) \(what)".utf8)
         r.setValue("Player", forHTTPHeaderField: "Title")
-        r.setValue(type == "song" ? "notes" : "speech_balloon", forHTTPHeaderField: "Tags")
+        r.setValue(type == "song" || type == "playlist" ? "notes" : "speech_balloon", forHTTPHeaderField: "Tags")
         r.setValue("dsoghplayer://chat/\(from)", forHTTPHeaderField: "Click")
         Task { _ = try? await URLSession.shared.data(for: r) }
     }
@@ -413,7 +460,7 @@ final class FriendsService: ObservableObject {
             add(s, to: f.id)
         }
         let type = msg.string("type") ?? ""
-        let topic = type == "np" || type == "profile" ? Self.npTopic(f.id) : Self.topic(f.id)
+        let topic = ["np", "profile", "pub", "unpub"].contains(type) ? Self.npTopic(f.id) : Self.topic(f.id)
         let ok: Bool
         var env = seal(msg, kid: f.kid)
         // the relay takes up to 4 KB per message: a picture that doesn't fit stays home
@@ -422,7 +469,7 @@ final class FriendsService: ObservableObject {
             env = seal(msg, kid: f.kid)
         }
         if let env { ok = await post(topic, env, cache: true) } else { ok = false }
-        if ok, ["text", "song", "hello"].contains(type) { ring(f, type: type, from: msg.string("from") ?? m.id) }
+        if ok, ["text", "song", "hello", "playlist"].contains(type) { ring(f, type: type, from: msg.string("from") ?? m.id) }
         if store, var s = stored {
             s.state = ok ? "sent" : "failed"
             replace(s, in: f.id)
@@ -454,6 +501,7 @@ final class FriendsService: ObservableObject {
         if let t = m.text { body["text"] = t }
         if let n = m.note { body["note"] = n }
         if let s = m.song, let d = JSONTools.dict(s) { body["song"] = d }
+        if let pl = m.pl, let d = JSONTools.dict(pl) { body["pl"] = d }
         Task { await send(f, body) }
     }
 
@@ -620,6 +668,7 @@ final class FriendsService: ObservableObject {
                 save()
                 Notifier.shared.friendAdded(name, id: from)
                 if myPhoto != nil { let body = profileBody(); Task { await send(nf, body, store: false) } }
+                for w in publicLists?() ?? [] { publish(w, to: nf) }
             }
             return
         }
@@ -638,6 +687,22 @@ final class FriendsService: ObservableObject {
                 if ph.isEmpty { list[i].photo = nil } else if ph.count < 6000, Data(base64Encoded: ph) != nil { list[i].photo = ph }
             }
             save()
+        case "pub":
+            guard var w = JSONTools.decode(PlaylistWire.self, msg["pl"]) else { return }
+            w.o = nil
+            var l = pubs[from] ?? []
+            if let k = l.firstIndex(where: { $0.i == w.i }) {
+                guard (w.at ?? 0) >= (l[k].at ?? 0) else { return }
+                l[k] = w
+            } else {
+                l.append(w)
+            }
+            pubs[from] = Array(l.suffix(30))
+            persistPubs()
+        case "unpub":
+            guard let id = msg.string("i") else { return }
+            pubs[from]?.removeAll { $0.i == id }
+            persistPubs()
         default:
             var clean = msg
             clean["state"] = nil

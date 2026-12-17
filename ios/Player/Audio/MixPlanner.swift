@@ -16,6 +16,7 @@ struct MixPlan: Equatable {
     var rate: Double = 1              // next song's tempo during the move (pitch kept)
     var tail: Double = 0              // the old song still rings (echo) this long after the move
     var rateReturn: Double = 0        // after the move, the next song eases back to its own tempo
+    var aCut: Double?                 // a loud hit at the end of the old song: it's faded out before this
     var beat: Double = 0.5
     var beats: Int = 0
     var swapAt: Double = 0.5          // fraction of the move where the basses swap
@@ -123,8 +124,12 @@ enum MixPlanner {
     static func plans(a: Track, aAn: Analysis?, durA: Double, b: Track, bAn: Analysis?, durB: Double,
                       floor: Double, o: PlanOptions) -> [MixPlan] {
         let leadB = o.skipSilence ? max(0, (bAn?.leadIn ?? 0) - 0.03) : 0
-        let endA = o.skipSilence ? min(durA, aAn?.musicEnd ?? durA) : durA
+        var endA = o.skipSilence ? min(durA, aAn?.musicEnd ?? durA) : durA
+        // a loud hit right at the end would jolt the next song: the mix is over before it
+        let hit: Double? = o.mode == .gapless ? nil : aAn?.tailHit.flatMap { $0 > floor + 3 && $0 < endA ? $0 : nil }
+        if let hit { endA = hit - 0.2 }
         var base = MixPlan(style: .gapless, title: "Gapless", mixStart: 0, overlap: 0.04, bStart: leadB)
+        base.aCut = hit
         base.bpmA = aAn?.bpm
         base.bpmB = bAn?.bpm
         base.keyA = aAn?.key
@@ -138,6 +143,7 @@ enum MixPlanner {
             p.mixStart = clamp(max(floor, endA - 0.04), 0, max(0, durA - 0.04))
             p.overlap = 0.04
             p.bStart = o.skipSilence && o.mode != .gapless ? leadB : 0
+            p.aCut = nil
             p.steps = ["Start “\(b.title)” the moment “\(a.title)” ends"]
             return p
         }
@@ -353,6 +359,7 @@ enum MixPlanner {
     static func quick(a: Track, aAn: Analysis?, pos: Double, durA: Double, b: Track, bAn: Analysis?, skipSilence: Bool) -> MixPlan {
         let leadB = skipSilence ? max(0, (bAn?.leadIn ?? 0) - 0.03) : 0
         var p = MixPlan(style: .crossfade, title: "Quick crossfade", mixStart: pos + 0.25, overlap: 1.6, bStart: leadB)
+        p.aCut = aAn?.tailHit.flatMap { $0 > pos + 1 ? $0 : nil }
         p.bpmA = aAn?.bpm
         p.bpmB = bAn?.bpm
         p.keyA = aAn?.key
@@ -398,7 +405,9 @@ enum MixPlanner {
         p.keyA = aAn?.key
         p.keyB = bAn?.key
         p.keyFit = Camelot.compat(aAn?.key, bAn?.key)
-        let room = durA - 0.3
+        let hit = aAn?.tailHit.flatMap { $0 > pos + 2 ? $0 : nil }
+        p.aCut = hit
+        let room = min(durA - 0.3, (hit ?? durA) - 0.2)
         let gA: Analysis? = aAn?.beatMatchable == true ? aAn : nil
         let gB: Analysis? = bAn?.beatMatchable == true ? bAn : nil
 
@@ -603,6 +612,11 @@ enum MixPerformer {
             A.fader = fadeOut(seg(t, D * 0.5, D * 0.5))
         case .cut:
             A.fader = fadeOut(seg(t, 0, D))
+        }
+        // whatever the move, the old song is silent before a loud hit at its very end
+        if let cut = p.aCut {
+            let posA = p.mixStart + t * (p.style == .brake ? 0.6 : 1)
+            A.fader *= fadeOut(seg(posA, cut - 0.8, 0.65))
         }
         return (A, B)
     }

@@ -49,6 +49,26 @@ struct Analysis: Codable, Hashable {
 
     var songEnergy: Double { meanEnergy(leadIn, musicEnd) ?? -20 }
 
+    /// A loud hit in the last seconds (a crash, a boom, a big stab after a quiet ending): somewhere the
+    /// old song has to be gone by, or it jolts the next one. nil when the ending has none.
+    var tailHit: Double? {
+        let n = 8                                   // 4 s of what came before
+        guard energy.count > n * 2, musicEnd > 30 else { return nil }
+        var from = musicEnd - 15
+        if let f = fadeStart, f < from { from = max(f, musicEnd - 30) }
+        let i0 = max(n, Int(from / Self.hop)), i1 = min(energy.count, Int(musicEnd / Self.hop) + 1)
+        guard i1 > i0 else { return nil }
+        let song = songEnergy
+        for i in i0..<i1 {
+            var s: Float = 0
+            for j in (i - n)..<i { s += energy[j] }
+            let before = Double(s) / Double(n), now = Double(energy[i])
+            // much louder than the last few seconds, and loud for this song
+            if now - before >= 7, now >= song - 4 { return max(0, Double(i) * Self.hop - 0.15) }
+        }
+        return nil
+    }
+
     /// volume leveling, aiming every song at the same loudness
     /// (a touch under streaming loudness, and never boosted much: boosting quiet songs into the limiter
     /// is what makes a mix sound crunchy)

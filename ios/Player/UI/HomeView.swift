@@ -17,6 +17,7 @@ enum Route: Hashable {
     case chat(String)
     case replay
     case downloads
+    case shared(PlaylistWire)
 }
 
 extension View {
@@ -40,6 +41,7 @@ extension View {
             case .chat(let id): ChatView(friendId: id)
             case .replay: ReplayView()
             case .downloads: DownloadsView()
+            case .shared(let w): SharedPlaylistView(wire: w)
             }
             }
             .miniBar()
@@ -141,7 +143,7 @@ struct HomeView: View {
                                 ForEach(library.userPlaylists) { p in
                                     NavigationLink(value: Route.userPlaylist(p.id)) {
                                         VStack(alignment: .leading, spacing: 5) {
-                                            PlaylistMosaic(tracks: library.tracks(in: p), size: 140)
+                                            PlaylistCover(playlist: p, size: 140)
                                             Text(p.name).font(.subheadline.weight(.medium)).lineLimit(1).frame(width: 140, alignment: .leading)
                                             Text("\(p.trackIds.count) songs").font(.caption).foregroundStyle(Theme.text2)
                                         }
@@ -153,6 +155,7 @@ struct HomeView: View {
                         }
                     }
                 }
+                PublicPlaylistsShelf()
                 if library.isEmpty, library.syncText == nil {
                     Text("Your library is empty. Pull down to refresh.").foregroundStyle(Theme.text2).padding(.horizontal)
                 }
@@ -314,7 +317,7 @@ struct QuickGrid: View {
                         art: AnyView(TileArt(icon: "heart.fill", colors: [Color(hex: "#5b2bf0"), Color(hex: "#9ec0ff")])))]
         for p in library.userPlaylists.prefix(5) {
             out.append(Item(id: p.id, title: p.name, route: .userPlaylist(p.id), art: AnyView(
-                PlaylistMosaic(tracks: library.tracks(in: p), size: 48)
+                PlaylistCover(playlist: p, size: 48)
                     .clipShape(RoundedRectangle(cornerRadius: 48 * 0.22, style: .continuous)))))
         }
         if out.count < 6, !DownloadStore.shared.done.isEmpty {
