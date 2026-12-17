@@ -14,22 +14,23 @@ final class ShortcutInstaller: NSObject, ObservableObject, UIDocumentInteraction
     }
 
     private static let known: [(String, String)] = [
+        ("DJ request", "Say anything: “play Lucid Dreams”, “skip”, “my gym playlist”, “sleep in 20 minutes”"),
         ("DJ time", "Starts the DJ"),
         ("Song request", "Siri asks what to play"),
-        ("Play an artist", "Siri asks which artist, then mixes them"),
-        ("Queue a song", "Siri asks what to add to the queue"),
-        ("Player playlist", "Siri asks which playlist"),
-        ("Player liked songs", "Plays your liked songs"),
-        ("Shuffle Player", "Shuffles all your music"),
-        ("Resume Player", "Picks up where you left off"),
-        ("More like this", "Plays more like the song that's on"),
-        ("Like this song", "Adds the song that's on to Liked Songs"),
-        ("Add this to a playlist", "Siri asks which playlist"),
-        ("Player pause", "Pauses or plays"),
-        ("Player skip", "Skips to the next song"),
-        ("Player go back", "Goes back a song"),
-        ("What's playing in Player", "Shows the song that's on"),
-        ("Player sleep timer", "Siri asks how many minutes"),
+        ("Artist mix", "Siri asks which artist, then mixes them"),
+        ("Queue request", "Siri asks what to add to the queue"),
+        ("Playlist time", "Siri asks which playlist"),
+        ("Liked songs mix", "Plays your liked songs"),
+        ("Mix it all", "Shuffles all your music"),
+        ("Back to my music", "Picks up where you left off"),
+        ("Keep this vibe", "Plays more like the song that's on"),
+        ("Save this song", "Adds the song that's on to Liked Songs"),
+        ("Save to a playlist", "Siri asks which playlist"),
+        ("DJ break", "Pauses, or plays again"),
+        ("Switch it up", "Skips to the next song"),
+        ("Run it back", "Goes back a song"),
+        ("Track check", "The DJ says what song this is"),
+        ("DJ sleep timer", "Siri asks how many minutes"),
     ]
 
     /// signed shortcuts: built into the app, or sent from a Mac (see `command`)
@@ -107,7 +108,10 @@ final class ShortcutInstaller: NSObject, ObservableObject, UIDocumentInteraction
             got += 1
         }
         load()
-        status = got > 0 ? "Got \(got) signed shortcuts from the Mac." : "The Mac sent nothing usable. Run the command again."
+        let lines = bundle.split(separator: "\n").count
+        status = got > 0 ? "Got \(got) signed shortcuts from the Mac."
+            : lines > 0 ? "That's the first batch, from before they were renamed. Run the command on the Mac again."
+            : "The Mac sent nothing usable. Run the command again."
         return got > 0
     }
 

@@ -225,6 +225,19 @@ final class DJVoice: NSObject {
         prepared = prepared.filter { $0.key == t.id }
     }
 
+    /// Say one short line now, in the chosen voice (what a Siri request found, the song that's on)
+    func say(_ text: String) {
+        let p = Prepared(trackId: "say-\(UUID().uuidString)", fallback: text)
+        p.text = text
+        let engine = settings.voiceEngine
+        p.task = Task {
+            if engine != .system { p.file = await VoiceMaker.audio(for: text, engine: engine) }
+            p.done = true
+        }
+        if engine == .system { p.done = true }
+        speak(p, waitUpTo: 5)
+    }
+
     /// Hear the voice now (Settings)
     func preview(_ t: Track?) {
         stop()

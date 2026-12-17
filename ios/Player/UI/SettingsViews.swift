@@ -690,6 +690,7 @@ struct AboutPage: View {
 
 /// What to say to Siri, and how to make your own words work
 struct SiriSettingsPage: View {
+    @EnvironmentObject var settings: Settings
     @ObservedObject private var installer = ShortcutInstaller.shared
     @State private var refreshed = false
     @State private var copied: String?
@@ -720,7 +721,7 @@ struct SiriSettingsPage: View {
 
             if installer.items.isEmpty {
                 Section {
-                    Text("Ready-made Siri shortcuts (“Hey Siri, DJ time”, “Song request”, “Player skip” and 13 more) have to be signed on a Mac before iOS will add them. Send this to anyone with a Mac. They paste it into Terminal and press Return, and the shortcuts show up here by themselves.")
+                    Text("17 ready-made Siri shortcuts (“Hey Siri, DJ request”, “DJ time”, “Switch it up”…) have to be signed on a Mac before iOS will add them. Send this to anyone with a Mac. They paste it into Terminal and press Return, and the shortcuts show up here by themselves.\n\nAdded the first batch already? Those had names Siri sends to its own music commands, so pause and skip never reached Player. Run the command again for the new ones, and delete the old ones in Shortcuts.")
                         .font(.footnote)
                     Text(installer.command)
                         .font(.caption.monospaced())
@@ -785,10 +786,18 @@ struct SiriSettingsPage: View {
                 } header: {
                     Text("Siri shortcuts that work")
                 } footer: {
-                    Text("Tap Add all: pick Shortcuts, tap Add Shortcut, then come back to Player and the next one opens. Then just say its name, like “Hey Siri, DJ time”. You can rename them in Shortcuts. Pause and skip don't need one: say “Hey Siri, pause” or “next song” while Player is playing.")
+                    Text("Tap Add all: pick Shortcuts, tap Add Shortcut, then come back to Player and the next one opens. Then say its name, like “Hey Siri, DJ request”. If you rename one, keep words like play, pause, skip, shuffle and Player out of the name: Siri sends those to its own music commands instead.")
                 }
                 .listRowBackground(Theme.card)
             }
+
+            Section {
+                Toggle("Go back after a shortcut", isOn: $settings.returnAfterLinks)
+                Toggle("DJ says what it found", isOn: $settings.announceRequests)
+            } footer: {
+                Text("A shortcut has to open Player to do something. With the first one on, Player does it and goes straight back to where you were, music still playing. With the second, the DJ voice says the song it picked (“Here's Lucid Dreams, by Juice WRLD”).")
+            }
+            .listRowBackground(Theme.card)
 
             Section {
                 ForEach(phrases, id: \.1) { p in
@@ -938,11 +947,12 @@ struct WidgetSettingsPage: View {
                 }
                 Toggle("Play / skip buttons", isOn: $settings.widgetButtons)
                 Toggle("Show the next mix", isOn: $settings.widgetNext)
+                Toggle("Go straight back after a button", isOn: $settings.returnAfterLinks)
                 Toggle("Try buttons without opening Player", isOn: $settings.widgetKeepAwake)
             } header: {
                 Text("Now Playing")
             } footer: {
-                Text("Off: a widget button opens Player and does it (pause, skip, play a playlist…). On: buttons try to work right on the Home Screen, but iOS only allows that if it runs Player's actions. If Player doesn't show up in the Shortcuts app, it won't, and buttons will do nothing, so leave this off.")
+                Text("iOS doesn't run Player's own button code on this install (that's why Player isn't in the Shortcuts app), so a widget button opens Player to do it. With “Go straight back” on, Player flashes up, does it, and drops you back on the Home Screen with the music still going. “Try buttons without opening Player” is for if that ever changes: when it's on and iOS doesn't run them, buttons do nothing.")
             }
             .listRowBackground(Theme.card)
             Section {

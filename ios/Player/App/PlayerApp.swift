@@ -73,6 +73,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         Notifier.shared.start()
         AccentLive.shared.apply(Settings.shared.accent)
         IntentLog.add("app launched (\(application.applicationState == .background ? "in the background" : "opened"))")
+        URLActions.watchVisits()
         WidgetBridge.shared.start()
         WidgetRemote.shared.start()
         // tell iOS about the Siri phrases and playlists every launch (some installs only pick them up then)

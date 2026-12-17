@@ -62,24 +62,26 @@ def asking(prompt, path):
     ] + open_link(text_with("dsoghplayer://do/" + path + "?q=", out(e, "URL Encoded Text")))
 
 
-# file name = the shortcut's name = what you say to Siri
+# file name = the shortcut's name = what you say to Siri. No "play", "pause", "skip", "shuffle", "like" or "Player"
+# in the names: Siri sends those to its own music commands (which can't reach a sideloaded app) instead of the shortcut.
 SHORTCUTS = [
+    ("DJ request", asking("What do you want to hear?", "say")),
     ("DJ time", simple("dj")),
     ("Song request", asking("What should I play?", "song")),
-    ("Play an artist", asking("Which artist?", "artist")),
-    ("Queue a song", asking("What should I add to the queue?", "queue")),
-    ("Player playlist", asking("Which playlist?", "playlist")),
-    ("Player liked songs", simple("liked")),
-    ("Shuffle Player", simple("shuffle")),
-    ("Resume Player", simple("resume")),
-    ("More like this", simple("radio")),
-    ("Like this song", simple("like")),
-    ("Add this to a playlist", asking("Which playlist?", "addto")),
-    ("Player pause", simple("toggle")),
-    ("Player skip", simple("next")),
-    ("Player go back", simple("previous")),
-    ("What's playing in Player", simple("whatsplaying")),
-    ("Player sleep timer", asking("How many minutes?", "sleep")),
+    ("Artist mix", asking("Which artist?", "artist")),
+    ("Queue request", asking("What should I add to the queue?", "queue")),
+    ("Playlist time", asking("Which playlist?", "playlist")),
+    ("Liked songs mix", simple("liked")),
+    ("Mix it all", simple("shuffle")),
+    ("Back to my music", simple("resume")),
+    ("Keep this vibe", simple("radio")),
+    ("Save this song", simple("like")),
+    ("Save to a playlist", asking("Which playlist?", "addto")),
+    ("DJ break", simple("toggle")),
+    ("Switch it up", simple("next")),
+    ("Run it back", simple("previous")),
+    ("Track check", simple("whatsplaying")),
+    ("DJ sleep timer", asking("How many minutes?", "sleep")),
 ]
 
 

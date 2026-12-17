@@ -114,49 +114,151 @@ enum IntentRunner {
 
     // MARK: finding what was said
 
-    /// "Blinding Lights", "Blinding Lights by The Weeknd", "something by Drake"
-    static func findSongs(_ said: String) -> [Track] {
-        let lib = app.library
-        var title = said, artist: String?
-        if let r = said.range(of: " by ", options: [.caseInsensitive, .backwards]) {
-            title = String(said[..<r.lowerBound])
-            artist = String(said[r.upperBound...])
+    /// letters and digits only ("Lucid Dreams (Forget Me)" → "lucid dreams")
+    static func key(_ s: String) -> String { LibraryStore.norm(s) }
+
+    /// the same without vowels or spaces, so spoken and stylised names meet: "juice world" ≈ "Juice WRLD", "the weekend" ≈ "The Weeknd"
+    static func loose(_ s: String) -> String { String(key(s).filter { !"aeiou ".contains($0) }) }
+
+    /// drops what people say around a name: "can you play …", "… please", "the song …"
+    static func clean(_ said: String) -> String {
+        var s = said.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let starts = ["can you play ", "could you play ", "please play ", "i want to hear ", "i wanna hear ", "let me hear ",
+                      "put on ", "play me ", "play the song ", "play some ", "play ", "the song ", "some "]
+        for p in starts where s.lowercased().hasPrefix(p) {
+            s = String(s.dropFirst(p.count))
+            break
         }
-        let nt = LibraryStore.norm(title), na = artist.map(LibraryStore.norm)
-        var scored: [(Track, Int)] = []
-        for t in lib.tracks {
-            let tt = LibraryStore.norm(t.title)
-            var s = 0
-            if tt == nt { s += 6 } else if !nt.isEmpty, tt.contains(nt) || nt.contains(tt), tt.count > 2 { s += 3 } else { continue }
-            if let na {
-                let ta = LibraryStore.norm(t.artist)
-                if ta == na { s += 5 } else if ta.contains(na) || na.contains(ta) { s += 3 } else { s -= 3 }
-            }
-            if lib.isLiked(t) { s += 1 }
-            scored.append((t, s))
+        for e in [" please", " for me", " in player", " on player", " right now", " now"] where s.lowercased().hasSuffix(e) {
+            s = String(s.dropLast(e.count))
         }
-        return scored.sorted { $0.1 > $1.1 }.map(\.0)
+        return s.trimmingCharacters(in: .whitespaces)
     }
 
-    /// an artist matching what was said, with their songs
+    private static let versions = ["remix", "live", "instrumental", "acapella", "sped up", "slowed", "karaoke", "edit", "version", "mix"]
+
+    /// how well a song fits what was said (0 = not at all)
+    private static func score(_ t: Track, title q: String, artist a: String?, whole: String) -> Int {
+        let tk = key(t.title), qk = key(q)
+        guard tk.count >= 2, !qk.isEmpty else { return 0 }
+        var s: Int
+        if tk == qk {
+            s = 100
+        } else if loose(tk) == loose(qk), loose(qk).count >= 3 {
+            s = 90
+        } else if tk.count >= 3, (" " + qk + " ").contains(" " + tk + " ") {
+            // the whole title was said, with more words around it (often the artist): longer titles win
+            s = 55 + min(tk.count, 30)
+        } else if qk.count >= 4, (" " + tk + " ").contains(" " + qk + " ") || (qk.count >= 6 && tk.hasPrefix(qk)) {
+            // part of the title was said
+            s = 45 + min(qk.count, 20) - min((tk.count - qk.count) / 3, 15)
+        } else {
+            return 0
+        }
+        let ak = key(t.artist), al = loose(t.artist)
+        if let a {
+            let k = key(a), l = loose(a)
+            if ak == k || (al == l && l.count >= 3) { s += 40 }
+            else if !k.isEmpty, ak.contains(k) || k.contains(ak) || (l.count >= 3 && (al.contains(l) || l.contains(al))) { s += 25 }
+            else { s -= 30 }
+        } else if ak.count >= 3 {
+            // "lucid dreams juice wrld": the artist was said too, without "by"
+            let w = key(whole), wl = loose(whole)
+            if (" " + w + " ").contains(" " + ak + " ") || (al.count >= 4 && wl.contains(al) && !loose(t.title).contains(al)) { s += 35 }
+        }
+        // the plain version unless a remix / live one was asked for
+        let asked = key(whole)
+        for v in versions where tk.contains(v) && !asked.contains(v) { s -= 8; break }
+        if app.library.isLiked(t) { s += 3 }
+        return s
+    }
+
+    /// "Blinding Lights", "Blinding Lights by The Weeknd", "lucid dreams juice world": songs with how well each fits, best first
+    static func rankSongs(_ said: String) -> [(Track, Int)] {
+        let lib = app.library
+        var results: [String: (Track, Int)] = [:]
+        for phrase in Set([said, clean(said)]) where !phrase.isEmpty {
+            var title = phrase, artist: String?
+            if let r = phrase.range(of: " by ", options: [.caseInsensitive, .backwards]) {
+                title = String(phrase[..<r.lowerBound])
+                artist = String(phrase[r.upperBound...])
+            }
+            for t in lib.tracks {
+                let s = score(t, title: title, artist: artist, whole: phrase)
+                if s > 0, s > (results[t.id]?.1 ?? 0) { results[t.id] = (t, s) }
+            }
+        }
+        let best = results.values.sorted { $0.1 > $1.1 }
+        if let top = best.first {
+            IntentLog.add("“\(said)” → \(top.0.title) by \(top.0.artist) (\(top.1))" + (best.count > 1 ? ", then \(best[1].0.title) (\(best[1].1))" : ""))
+        }
+        return best
+    }
+
+    static func findSongs(_ said: String) -> [Track] { rankSongs(said).map(\.0) }
+
+    /// an artist matching what was said, with their songs ("juice world" finds Juice WRLD)
     static func findArtist(_ said: String) -> (name: String, tracks: [Track])? {
         let lib = app.library
-        var name = said
-        for prefix in ["songs by ", "music by ", "some ", "the artist "] where name.lowercased().hasPrefix(prefix) {
+        var name = clean(said)
+        for prefix in ["songs by ", "music by ", "stuff by ", "the artist ", "artist "] where name.lowercased().hasPrefix(prefix) {
             name = String(name.dropFirst(prefix.count))
         }
-        let n = LibraryStore.norm(name)
-        guard !n.isEmpty, let a = lib.artists.first(where: { LibraryStore.norm($0.title) == n }) else { return nil }
+        for e in [" songs", " music", " mix"] where name.lowercased().hasSuffix(e) { name = String(name.dropLast(e.count)) }
+        let n = key(name), l = loose(name)
+        guard !n.isEmpty else { return nil }
+        let a = lib.artists.first(where: { key($0.title) == n })
+            ?? lib.artists.first(where: { l.count >= 3 && loose($0.title) == l })
+            ?? lib.artists.filter({ n.count >= 4 && key($0.title).hasPrefix(n) }).min(by: { $0.title.count < $1.title.count })
+        guard let a else { return nil }
         let tracks = lib.tracksByArtist[a.id] ?? []
         return tracks.isEmpty ? nil : (a.title, tracks)
+    }
+
+    /// a playlist of yours with this name (exact first, then close)
+    static func findPlaylist(_ said: String) -> UserPlaylist? {
+        let lib = app.library
+        var n = clean(said)
+        for e in [" playlist", " play list"] where n.lowercased().hasSuffix(e) { n = String(n.dropLast(e.count)) }
+        for p in ["my ", "the "] where n.lowercased().hasPrefix(p) { n = String(n.dropFirst(p.count)) }
+        let k = key(n), l = loose(n)
+        guard !k.isEmpty else { return nil }
+        return lib.userPlaylist(said)
+            ?? lib.userPlaylists.first { key($0.name) == k }
+            ?? lib.userPlaylists.first { l.count >= 3 && loose($0.name) == l }
+            ?? lib.userPlaylists.first { k.count >= 3 && key($0.name).contains(k) }
     }
 }
 
 // MARK: - links that do something (widgets, and Shortcuts' "Open URLs")
 
-/// dsoghplayer://do/dj · liked · shuffle · resume · toggle · next · previous · playlist/<id or name>
-/// dsoghplayer://do/song?q=<song or artist> · dsoghplayer://do/queue?q=<song>
+/// dsoghplayer://do/dj · liked · shuffle · resume · toggle · pause · next · previous · like · radio · sleep?q=30
+/// playlist?q=<id or name> · song?q=<song or artist> · artist?q= · queue?q=<song> · addto?q=<playlist> · whatsplaying
+/// say?q=<anything: "play lucid dreams", "skip", "my gym playlist", "sleep in 20 minutes"…>
 enum URLActions {
+    /// when Player last came to the front (a widget button or a shortcut opening it)
+    private static var cameForwardAt = Date.distantPast
+
+    static func watchVisits() {
+        cameForwardAt = Date()
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+            cameForwardAt = Date()
+        }
+    }
+
+    /// what a request said back when it couldn't do it (stay in Player then, so it can be read)
+    static func isProblem(_ said: String) -> Bool {
+        ["Open Player", "Couldn", "Nothing's playing", "There's nothing", "Your library is still loading", "I didn't catch"]
+            .contains { said.hasPrefix($0) }
+    }
+
+    /// Back to the Home Screen (or wherever you were), with the music still going. Not something App Store apps may do;
+    /// Player is sideloaded, and it's the nearest thing to widget buttons that work in place on installs where iOS won't run them.
+    static func goBack() {
+        IntentLog.add("back to the Home Screen")
+        UIControl().sendAction(#selector(NSXPCConnection.suspend), to: UIApplication.shared, for: nil)
+    }
+
     @MainActor
     static func handle(_ url: URL) -> Bool {
         guard url.scheme == "dsoghplayer", url.host == "do" else { return false }
@@ -164,13 +266,39 @@ enum URLActions {
         let what = parts.first?.lowercased() ?? ""
         let rest = parts.dropFirst().joined(separator: "/")
         let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value ?? rest
-        IntentLog.add("link: \(what) \(q)")
+        let fromOutside = Date().timeIntervalSince(cameForwardAt) < 4
+        IntentLog.add("link: \(what) \(q)" + (fromOutside ? " (from outside)" : ""))
         Task { @MainActor in
-            let said = await perform(what, q)
+            // keep running for a bit after going back, so the music has time to start
+            let bg = UIApplication.shared.beginBackgroundTask(withName: "link") {}
+            let work = Task { @MainActor in await perform(what, q) }
+            if fromOutside, Settings.shared.returnAfterLinks {
+                // wait a moment: if it failed straight away, stay so the reason can be read
+                let early: String? = await withTaskGroup(of: String?.self) { g in
+                    g.addTask { await work.value }
+                    g.addTask { try? await Task.sleep(nanoseconds: 1_200_000_000); return nil }
+                    let first = await g.next() ?? nil
+                    g.cancelAll()
+                    return first
+                }
+                if !(early.map(isProblem) ?? false) { goBack() }
+            }
+            let said = await work.value
             IntentLog.add("→ \(said)")
             AppModel.shared.showToast(said)
+            UIApplication.shared.endBackgroundTask(bg)
         }
         return true
+    }
+
+    /// the DJ voice says it (Siri requests), a beat after Siri's own "Done"
+    @MainActor
+    private static func announce(_ text: String) {
+        guard Settings.shared.announceRequests else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            AppModel.shared.player.voice.say(text)
+        }
     }
 
     /// does one action ("dj", "toggle", "playlist" + id or name, "song" + words…) and says how it went
@@ -179,7 +307,13 @@ enum URLActions {
         let app = AppModel.shared
         var said: String
         switch what {
+        case "say", "ask", "dj-request":
+            let (w, rest) = interpret(q)
+            IntentLog.add("understood “\(q)” as \(w) \(rest)")
+            return await perform(w, rest)
         case "toggle", "playpause": said = await IntentRunner.togglePlay()
+        case "pause":
+            if app.player.isPlaying { app.player.pause(); said = "Paused." } else { said = "Already paused." }
         case "next", "skip": said = await IntentRunner.next()
         case "previous", "back": said = await IntentRunner.previous()
         case "liked": said = await IntentRunner.quickPlay(.liked, playlistId: nil)
@@ -187,18 +321,34 @@ enum URLActions {
         case "resume", "play": said = await IntentRunner.quickPlay(.resume, playlistId: nil)
         case "playlist":
             if let why = await IntentRunner.notReady() { said = why; break }
-            let lib = app.library
-            let pl = lib.userPlaylist(q) ?? lib.userPlaylists.first { $0.name.caseInsensitiveCompare(q) == .orderedSame }
-                ?? lib.userPlaylists.first { $0.name.localizedCaseInsensitiveContains(q) }
-            said = await IntentRunner.quickPlay(.playlist, playlistId: pl?.id)
+            guard let pl = IntentRunner.findPlaylist(q) else {
+                said = q.isEmpty ? await IntentRunner.quickPlay(.playlist, playlistId: nil) : "Couldn’t find a playlist called “\(q)”"
+                break
+            }
+            said = await IntentRunner.quickPlay(.playlist, playlistId: pl.id)
+            if !isProblem(said) { announce("Here's your \(pl.name) playlist.") }
         case "song", "artist":
             if let why = await IntentRunner.notReady() { said = why; break }
-            if let a = IntentRunner.findArtist(q) {
+            let q = q.trimmingCharacters(in: .whitespacesAndNewlines)
+            if q.isEmpty { said = "I didn't catch a song name."; break }
+            let ranked = IntentRunner.rankSongs(q)
+            let sure = ranked.first?.1 ?? 0
+            let artist = IntentRunner.findArtist(q)
+            let cq = IntentRunner.clean(q)
+            let exactArtist = artist.map { IntentRunner.key($0.name) == IntentRunner.key(cq) || IntentRunner.loose($0.name) == IntentRunner.loose(cq) } ?? false
+            if let t = ranked.first?.0, sure >= 90 {
+                // the exact title
+                app.player.startRadio(t)
+                said = "Playing \(t.title) by \(t.artist)."
+                announce("Here's \(t.title), by \(t.artist).")
+            } else if let a = artist, exactArtist || what == "artist" || sure < 55 {
                 app.player.playDJSet(a.tracks, from: "\(a.name) mix")
                 said = "Mixing \(a.name)."
-            } else if let t = IntentRunner.findSongs(q).first {
+                announce("Here's a \(a.name) mix.")
+            } else if let t = ranked.first?.0 {
                 app.player.startRadio(t)
-                said = "Playing \(t.title)."
+                said = "Playing \(t.title) by \(t.artist)."
+                announce("Here's \(t.title), by \(t.artist).")
             } else {
                 said = "Couldn’t find “\(q)” in your library"
             }
@@ -207,6 +357,7 @@ enum URLActions {
             if let t = IntentRunner.findSongs(q).first {
                 app.player.addToQueue([t])
                 said = "Added \(t.title) to play next"
+                announce("\(t.title) is up next.")
             } else {
                 said = "Couldn’t find “\(q)” in your library"
             }
@@ -217,12 +368,8 @@ enum URLActions {
             said = "Added \(t.title) to your Liked Songs."
         case "addto":
             guard let t = app.player.current else { said = "Nothing's playing right now."; break }
-            let lib = app.library
-            guard let pl = lib.userPlaylists.first(where: { $0.name.caseInsensitiveCompare(q) == .orderedSame })
-                    ?? lib.userPlaylists.first(where: { $0.name.localizedCaseInsensitiveContains(q) }) else {
-                said = "Couldn’t find a playlist called “\(q)”"; break
-            }
-            let n = lib.add([t], to: pl.id)
+            guard let pl = IntentRunner.findPlaylist(q) else { said = "Couldn’t find a playlist called “\(q)”"; break }
+            let n = app.library.add([t], to: pl.id)
             said = n == 0 ? "\(t.title) is already in \(pl.name)." : "Added \(t.title) to \(pl.name)."
         case "radio":
             guard let t = app.player.current else { said = "Nothing's playing right now."; break }
@@ -234,11 +381,59 @@ enum URLActions {
             said = "Music stops in \(mins) minutes."
         case "whatsplaying", "nowplaying":
             guard let t = app.player.current else { said = "Nothing's playing right now."; break }
-            app.player.showNowPlaying = true
             said = "\(t.title) by \(t.artist)"
+            // said out loud even with announcements off: that's the point of asking
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                app.player.voice.say("This is \(t.title), by \(t.artist).")
+            }
         default: said = await IntentRunner.startDJ()
         }
         return said
+    }
+
+    /// what a spoken request means: "skip" → next, "play lucid dreams" → song, "my gym playlist" → playlist…
+    @MainActor
+    static func interpret(_ raw: String) -> (String, String) {
+        let text = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let words = text.replacingOccurrences(of: "[^a-z0-9' ]+", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        func any(_ options: [String]) -> Bool { options.contains(words) }
+        if words.isEmpty { return ("dj", "") }
+        if any(["pause", "stop", "hold on", "hold up", "wait", "break", "pause it", "stop it", "stop the music", "pause the music"]) { return ("pause", "") }
+        if any(["play", "resume", "unpause", "continue", "keep going", "keep playing", "start it again", "play it"]) { return ("resume", "") }
+        if any(["skip", "next", "next song", "skip it", "skip this", "skip this song", "skip song", "next one", "switch it up"]) { return ("next", "") }
+        if any(["back", "go back", "previous", "previous song", "last song", "run it back", "play that again", "again"]) { return ("previous", "") }
+        if any(["like", "like this", "like this song", "like it", "save this", "save this song", "save it", "i like this", "i love this", "love this"]) { return ("like", "") }
+        if any(["more like this", "keep this vibe", "similar", "something similar", "play similar", "radio", "song radio"]) { return ("radio", "") }
+        if any(["what's this", "what is this", "what's playing", "what is playing", "what song is this", "what's this song", "who is this", "who's this", "track check"]) { return ("whatsplaying", "") }
+        if any(["dj", "start the dj", "start dj", "dj time", "the dj", "dj mode", "mix", "start a mix", "surprise me", "anything", "whatever"]) { return ("dj", "") }
+        if any(["shuffle", "shuffle everything", "shuffle all", "shuffle my music", "shuffle my library", "mix it all"]) { return ("shuffle", "") }
+        if any(["liked songs", "my liked songs", "play my liked songs", "my likes", "my favorites", "my favourites", "favorites", "liked"]) { return ("liked", "") }
+        if let r = words.range(of: "^(set a )?sleep( timer)?( in| for)? ([0-9]+)", options: .regularExpression) {
+            return ("sleep", String(words[r]).filter(\.isNumber))
+        }
+        if words.hasPrefix("sleep") { return ("sleep", "30") }
+        if let r = words.range(of: "^add (this|it|this song) to (my |the )?", options: .regularExpression) {
+            return ("addto", String(words[r.upperBound...]).replacingOccurrences(of: " playlist$", with: "", options: .regularExpression))
+        }
+        for p in ["queue up ", "queue ", "add ", "play next ", "up next ", "put next "] where words.hasPrefix(p) {
+            let what = String(words.dropFirst(p.count))
+                .replacingOccurrences(of: "( to (the|my) queue| next)$", with: "", options: [.regularExpression, .caseInsensitive])
+            return ("queue", what)
+        }
+        // "my gym playlist", "play the chill playlist"
+        if words.hasSuffix(" playlist") || words.hasSuffix(" play list") { return ("playlist", raw) }
+        var song = IntentRunner.clean(raw)
+        // "songs by drake", "drake songs" → that artist
+        if words.hasPrefix("songs by ") || words.hasPrefix("music by ") || words.hasSuffix(" songs") || words.hasSuffix(" mix") {
+            return ("artist", song)
+        }
+        // a playlist's exact name beats a song with that word in it
+        if let pl = IntentRunner.findPlaylist(song), IntentRunner.key(pl.name) == IntentRunner.key(song) { return ("playlist", pl.name) }
+        if song.isEmpty { song = raw }
+        return ("song", song)
     }
 }
 
