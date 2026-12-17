@@ -16,11 +16,20 @@ final class ShortcutInstaller: NSObject, ObservableObject, UIDocumentInteraction
     private static let known: [(String, String)] = [
         ("DJ time", "Starts the DJ"),
         ("Song request", "Siri asks what to play"),
+        ("Play an artist", "Siri asks which artist, then mixes them"),
         ("Queue a song", "Siri asks what to add to the queue"),
         ("Player playlist", "Siri asks which playlist"),
         ("Player liked songs", "Plays your liked songs"),
         ("Shuffle Player", "Shuffles all your music"),
         ("Resume Player", "Picks up where you left off"),
+        ("More like this", "Plays more like the song that's on"),
+        ("Like this song", "Adds the song that's on to Liked Songs"),
+        ("Add this to a playlist", "Siri asks which playlist"),
+        ("Player pause", "Pauses or plays"),
+        ("Player skip", "Skips to the next song"),
+        ("Player go back", "Goes back a song"),
+        ("What's playing in Player", "Shows the song that's on"),
+        ("Player sleep timer", "Siri asks how many minutes"),
     ]
 
     let items: [Item] = {

@@ -210,6 +210,32 @@ enum URLActions {
             } else {
                 said = "Couldn’t find “\(q)” in your library"
             }
+        case "like":
+            guard let t = app.player.current else { said = "Nothing's playing right now."; break }
+            if app.library.isLiked(t) { said = "\(t.title) is already in your Liked Songs."; break }
+            app.library.toggleLike(t, ep: app.endpoint)
+            said = "Added \(t.title) to your Liked Songs."
+        case "addto":
+            guard let t = app.player.current else { said = "Nothing's playing right now."; break }
+            let lib = app.library
+            guard let pl = lib.userPlaylists.first(where: { $0.name.caseInsensitiveCompare(q) == .orderedSame })
+                    ?? lib.userPlaylists.first(where: { $0.name.localizedCaseInsensitiveContains(q) }) else {
+                said = "Couldn’t find a playlist called “\(q)”"; break
+            }
+            let n = lib.add([t], to: pl.id)
+            said = n == 0 ? "\(t.title) is already in \(pl.name)." : "Added \(t.title) to \(pl.name)."
+        case "radio":
+            guard let t = app.player.current else { said = "Nothing's playing right now."; break }
+            app.player.startRadio(t)
+            said = "Playing more like \(t.title)."
+        case "sleep":
+            let mins = Int(q.filter(\.isNumber)) ?? 30
+            app.player.setSleep(minutes: mins)
+            said = "Music stops in \(mins) minutes."
+        case "whatsplaying", "nowplaying":
+            guard let t = app.player.current else { said = "Nothing's playing right now."; break }
+            app.player.showNowPlaying = true
+            said = "\(t.title) by \(t.artist)"
         default: said = await IntentRunner.startDJ()
         }
         return said

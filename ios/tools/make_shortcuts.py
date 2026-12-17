@@ -66,11 +66,20 @@ def asking(prompt, path):
 SHORTCUTS = [
     ("DJ time", simple("dj")),
     ("Song request", asking("What should I play?", "song")),
+    ("Play an artist", asking("Which artist?", "artist")),
     ("Queue a song", asking("What should I add to the queue?", "queue")),
     ("Player playlist", asking("Which playlist?", "playlist")),
     ("Player liked songs", simple("liked")),
     ("Shuffle Player", simple("shuffle")),
     ("Resume Player", simple("resume")),
+    ("More like this", simple("radio")),
+    ("Like this song", simple("like")),
+    ("Add this to a playlist", asking("Which playlist?", "addto")),
+    ("Player pause", simple("toggle")),
+    ("Player skip", simple("next")),
+    ("Player go back", simple("previous")),
+    ("What's playing in Player", simple("whatsplaying")),
+    ("Player sleep timer", asking("How many minutes?", "sleep")),
 ]
 
 
