@@ -33,6 +33,7 @@ extension ProfileAvatar {
 struct ProfilePickerView: View {
     @EnvironmentObject var profiles: ProfileStore
     @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var app: AppModel
     @State private var creating = false
     @State private var pinFor: PinTarget?
     @State private var editing = false
@@ -105,7 +106,22 @@ struct ProfilePickerView: View {
                         .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                         .padding(.horizontal)
                     }
-                    if profiles.cloudBusy { ProgressView() }
+                    if profiles.lookingRemote || app.status != nil {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text(app.status ?? "Looking for your profiles on Plex…").font(.subheadline).foregroundStyle(Theme.text2)
+                        }
+                        .transition(.opacity)
+                    } else if let e = profiles.remoteError, profiles.remote.isEmpty {
+                        VStack(spacing: 10) {
+                            Text(e).font(.footnote).foregroundStyle(.orange).multilineTextAlignment(.center)
+                            Button("Try again") { Task { await profiles.refreshRemote() } }.font(.subheadline.bold())
+                        }
+                        .padding(.horizontal)
+                    } else if profiles.remoteChecked, profiles.remote.isEmpty, profiles.profiles.isEmpty {
+                        Text("No saved profiles on this Plex server yet. Add one, and it'll be saved there for your other devices.")
+                            .font(.footnote).foregroundStyle(Theme.text2).multilineTextAlignment(.center).padding(.horizontal, 30)
+                    }
                 }
                 .padding(.bottom, 40)
             }
@@ -118,7 +134,10 @@ struct ProfilePickerView: View {
                 }
             }
             .refreshable { await profiles.refreshRemote() }
-            .task { await profiles.refreshRemote() }
+            // again once the server's address is known (a fresh install picks the server before it connects)
+            .task(id: app.endpoint?.base) { await profiles.refreshRemote() }
+            .animation(.easeInOut(duration: 0.25), value: profiles.lookingRemote)
+            .animation(.spring(response: 0.4, dampingFraction: 0.85), value: profiles.remote.map(\.cid))
             .sheet(isPresented: $creating) {
                 ProfileEditor(profile: nil, suggestedName: profiles.profiles.isEmpty ? (AppModel.shared.account?.username ?? "") : "")
             }

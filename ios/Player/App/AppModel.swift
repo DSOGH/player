@@ -184,6 +184,8 @@ final class AppModel: ObservableObject {
         account = a
         save()
         status = nil
+        // connected: on "Who's listening?", look for profiles saved on the server now that it can be reached
+        if ok, profiles.active == nil { Task { await profiles.refreshRemote() } }
         if ok, sync, let ep = endpoint {
             await library.sync(ep)
             library.seedLikesFromPlex()

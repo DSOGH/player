@@ -111,6 +111,11 @@ final class ProfileStore: ObservableObject {
     @Published private(set) var cloudText: String?
     @Published private(set) var cloudError: String?
     @Published private(set) var cloudBusy = false
+    /// looking on the Plex server for profiles saved by another install / the website
+    @Published private(set) var lookingRemote = false
+    @Published private(set) var remoteError: String?
+    /// the list from the server has been read at least once since the app opened
+    @Published private(set) var remoteChecked = false
     @Published private(set) var lastSaved: Date?
 
     let friends = FriendsService()
@@ -248,8 +253,22 @@ final class ProfileStore: ObservableObject {
 
     /// profiles in the cloud that aren't on this phone yet
     func refreshRemote() async {
-        guard Settings.shared.cloudSync, let ep, let box = try? await CloudStore.read(ep) else { return }
-        listRemote(box)
+        guard Settings.shared.cloudSync, let ep, !lookingRemote else { return }
+        lookingRemote = true
+        defer { lookingRemote = false }
+        // a fresh install can still be finding the server's address: try a few times
+        for attempt in 0..<4 {
+            do {
+                let box = try await CloudStore.read(ep) ?? ["v": 2, "profiles": JSONDict()]
+                listRemote(box)
+                remoteError = nil
+                remoteChecked = true
+                return
+            } catch {
+                remoteError = "Couldn't reach your Plex server to look for saved profiles."
+                if attempt < 3 { try? await Task.sleep(nanoseconds: UInt64(2 + attempt * 3) * 1_000_000_000) }
+            }
+        }
     }
 
     private func listRemote(_ box: JSONDict) {
@@ -291,6 +310,11 @@ final class ProfileStore: ObservableObject {
 
     /// read the cloud, merge this profile's entry in, then save this profile's entry back
     func sync() async {
+        // no profile open yet (a new install): show the ones saved on the server to pick from
+        if active == nil {
+            await refreshRemote()
+            return
+        }
         guard Settings.shared.cloudSync, let ep, let p = active, !cloudBusy, !library.tracks.isEmpty, !library.serverId.isEmpty else { return }
         cloudBusy = true
         defer { cloudBusy = false }
