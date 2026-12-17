@@ -718,6 +718,44 @@ struct SiriSettingsPage: View {
         List {
             SideStoreSigningNote()
 
+            if installer.items.isEmpty {
+                Section {
+                    Text("Ready-made Siri shortcuts (“Hey Siri, DJ time”, “Song request”, “Player skip” and 13 more) have to be signed on a Mac before iOS will add them. Send this to anyone with a Mac. They paste it into Terminal and press Return, and the shortcuts show up here by themselves.")
+                        .font(.footnote)
+                    Text(installer.command)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                    HStack {
+                        ShareLink(item: "Can you run this in Terminal on your Mac? It signs my Siri shortcuts for Player (needs the Mac signed into iCloud):\n\n\(installer.command)") {
+                            Label("Send", systemImage: "square.and.arrow.up")
+                        }
+                        Spacer()
+                        Button {
+                            UIPasteboard.general.string = installer.command
+                            copied = installer.command
+                        } label: {
+                            Label(copied == installer.command ? "Copied" : "Copy", systemImage: copied == installer.command ? "checkmark" : "doc.on.doc")
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    Button {
+                        Task { await installer.checkForSigned() }
+                    } label: {
+                        HStack {
+                            Label("Check now", systemImage: "arrow.down.circle")
+                            Spacer()
+                            if installer.checking { ProgressView() }
+                        }
+                    }
+                    if let st = installer.status {
+                        Text(st).font(.caption).foregroundStyle(Theme.text2)
+                    }
+                } header: {
+                    Text("Siri shortcuts")
+                }
+                .listRowBackground(Theme.card)
+            }
+
             if !installer.items.isEmpty {
                 Section {
                     Button {
@@ -847,6 +885,13 @@ struct SiriSettingsPage: View {
         .background(Theme.bg)
         .navigationTitle("Siri & Shortcuts")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            // while this page is open, watch for the shortcuts coming back from the Mac
+            while !Task.isCancelled && installer.items.isEmpty {
+                await installer.checkForSigned()
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+            }
+        }
     }
 }
 

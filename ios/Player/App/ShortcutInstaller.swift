@@ -32,14 +32,84 @@ final class ShortcutInstaller: NSObject, ObservableObject, UIDocumentInteraction
         ("Player sleep timer", "Siri asks how many minutes"),
     ]
 
-    let items: [Item] = {
-        guard let dir = Bundle.main.url(forResource: "Shortcuts", withExtension: nil) else { return [] }
-        return known.compactMap { name, does in
-            let u = dir.appendingPathComponent(name + ".shortcut")
-            guard let size = (try? FileManager.default.attributesOfItem(atPath: u.path))?[.size] as? Int, size > 0 else { return nil }
-            return Item(id: name, does: does, url: u)
+    /// signed shortcuts: built into the app, or sent from a Mac (see `command`)
+    @Published private(set) var items: [Item] = []
+
+    private static var received: URL {
+        let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SignedShortcuts")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+
+    private func load() {
+        let dirs = [Self.received] + [Bundle.main.url(forResource: "Shortcuts", withExtension: nil)].compactMap { $0 }
+        items = Self.known.compactMap { name, does in
+            for dir in dirs {
+                let u = dir.appendingPathComponent(name + ".shortcut")
+                if let size = (try? FileManager.default.attributesOfItem(atPath: u.path))?[.size] as? Int, size > 0 {
+                    return Item(id: name, does: does, url: u)
+                }
+            }
+            return nil
         }
+    }
+
+    // MARK: getting them signed on a Mac
+    // The command downloads the unsigned shortcuts, signs them (needs a Mac signed into iCloud) and sends them back
+    // on the ntfy relay under a private code. Player picks them up from there: no files to move, no accounts.
+
+    private static let relay = "https://ntfy.sh"
+
+    let code: String = {
+        if let c = UserDefaults.standard.string(forKey: "shortcutCode") { return c }
+        let chars = Array("abcdefghijkmnpqrstuvwxyz23456789")
+        let c = String((0..<16).map { _ in chars.randomElement()! })
+        UserDefaults.standard.set(c, forKey: "shortcutCode")
+        return c
     }()
+
+    var command: String {
+        "curl -sL https://raw.githubusercontent.com/DSOGH/player/ios-app/ios/tools/sign_shortcuts.sh | bash -s \(code)"
+    }
+
+    @Published private(set) var checking = false
+    @Published private(set) var status: String?
+
+    /// looks for shortcuts sent from the Mac; true if new ones arrived
+    @discardableResult
+    func checkForSigned() async -> Bool {
+        guard !checking else { return false }
+        checking = true
+        defer { checking = false }
+        guard let u = URL(string: "\(Self.relay)/plyr_sc_\(code)/json?poll=1&since=all"),
+              let (d, _) = try? await URLSession.shared.data(from: u),
+              let text = String(data: d, encoding: .utf8) else { status = "Couldn't check (no connection?)"; return false }
+        // newest message with a file
+        var file: URL?
+        for line in text.split(separator: "\n") {
+            guard let o = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let a = o["attachment"] as? [String: Any], let s = a["url"] as? String, let fu = URL(string: s) else { continue }
+            file = fu
+        }
+        guard let file else { status = items.isEmpty ? "Waiting for the Mac…" : nil; return false }
+        guard let (fd, _) = try? await URLSession.shared.data(from: file), let bundle = String(data: fd, encoding: .utf8) else {
+            status = "Couldn't download them. Try again."
+            return false
+        }
+        // one shortcut per line: name <tab> base64
+        let names = Set(Self.known.map(\.0))
+        var got = 0
+        for line in bundle.split(separator: "\n") {
+            let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
+            guard parts.count == 2, names.contains(parts[0]),
+                  let data = Data(base64Encoded: parts[1]), data.starts(with: Data("AEA1".utf8)) else { continue }
+            try? data.write(to: Self.received.appendingPathComponent(parts[0] + ".shortcut"), options: .atomic)
+            got += 1
+        }
+        load()
+        status = got > 0 ? "Got \(got) signed shortcuts from the Mac." : "The Mac sent nothing usable. Run the command again."
+        return got > 0
+    }
 
     @Published private(set) var added: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "shortcutsAdded") ?? [])
     @Published private(set) var waiting: [Item] = []
@@ -50,6 +120,7 @@ final class ShortcutInstaller: NSObject, ObservableObject, UIDocumentInteraction
 
     override init() {
         super.init()
+        load()
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.current != nil, self.sent else { return }
