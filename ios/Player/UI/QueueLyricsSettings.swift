@@ -21,6 +21,13 @@ struct QueuePanel: View {
                 Button { Task { await player.djOrderQueue() } } label: { Image(systemName: "wand.and.stars") }
                     .disabled(player.djOrdering != nil)
                 Button { player.shuffleUpNext() } label: { Image(systemName: "shuffle") }.padding(.leading, 14)
+                Button {
+                    // what's playing and everything after it, as a playlist
+                    AppModel.shared.addToPlaylist = TrackList((player.current.map { [$0] } ?? []) + player.upNext)
+                } label: { Image(systemName: "text.badge.plus") }
+                    .padding(.leading, 14)
+                    .disabled(player.current == nil)
+                    .accessibilityLabel("Save queue as a playlist")
                 Button(editing ? "Done" : "Edit") { withAnimation { editing.toggle() } }
                     .font(.subheadline.weight(.semibold)).padding(.leading, 14)
             }

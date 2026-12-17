@@ -196,7 +196,7 @@ struct MainView: View {
         }
         .ignoresSafeArea(.keyboard)
         .overlay(alignment: .top) {
-            if let t = app.toast { ToastView(text: t) }
+            if let t = app.toast { ToastView(text: t, undo: app.toastUndo == nil ? nil : { app.undoToast() }) }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: app.toast)
         .sheet(isPresented: $app.showSettings) { NavigationStack { SettingsView() } }
@@ -290,8 +290,19 @@ struct MainView: View {
 /// "Added to queue" and friends: a small pill that drops in at the top for a moment
 struct ToastView: View {
     let text: String
+    var undo: (() -> Void)? = nil
     var body: some View {
-        Text(text)
+        HStack(spacing: 12) {
+            Text(text)
+            if let undo {
+                Button(action: undo) {
+                    Text("Undo").foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(.white.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(PressableStyle(scale: 0.9))
+            }
+        }
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 16).padding(.vertical, 10)
             .background(.ultraThinMaterial, in: Capsule())
@@ -299,6 +310,6 @@ struct ToastView: View {
             .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
             .padding(.top, 6)
             .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.85, anchor: .top)))
-            .allowsHitTesting(false)
+            .allowsHitTesting(undo != nil)
     }
 }

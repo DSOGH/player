@@ -101,14 +101,28 @@ final class AppModel: ObservableObject {
         player.showNowPlaying = true
     }
 
-    func showToast(_ text: String) {
+    /// what the toast's Undo button does (nil: no button)
+    private(set) var toastUndo: (() -> Void)?
+
+    func showToast(_ text: String, undo: (() -> Void)? = nil) {
         toastTask?.cancel()
+        toastUndo = undo
         toast = text
         toastTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            try? await Task.sleep(nanoseconds: undo == nil ? 1_600_000_000 : 3_200_000_000)
             guard !Task.isCancelled else { return }
             self?.toast = nil
+            self?.toastUndo = nil
         }
+    }
+
+    func undoToast() {
+        let u = toastUndo
+        toastUndo = nil
+        toastTask?.cancel()
+        toast = nil
+        u?()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     private func save() {

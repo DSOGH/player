@@ -631,6 +631,9 @@ final class ActiveMix {
     var handedOver = false
     var aStopped = false
     var drift: Double = 0          // beat-lock error, smoothed
+    /// the incoming song's position a moment ago (to notice it isn't actually playing)
+    var bProbe: (pos: Double, at: Double)?
+    var rescued = false
     var nudge: Double = 1          // beat-lock tempo correction, eased
 
     init(plan: MixPlan, a: Deck, b: Deck, hostStart: Double) {

@@ -114,6 +114,37 @@ struct HomeView: View {
                         }
                     }
                 }
+                let forgotten = library.forgottenFavorites
+                if forgotten.count >= 3 {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .firstTextBaseline) {
+                            SectionHeader(title: "Forgotten favorites")
+                            Spacer()
+                            Button { player.playDJSet(forgotten, from: "Forgotten favorites") } label: {
+                                Label("Mix them", systemImage: "dial.medium.fill").font(.footnote.weight(.semibold))
+                            }
+                            .padding(.trailing)
+                        }
+                        Text("You had these on repeat a while ago").font(.subheadline).foregroundStyle(Theme.text2).padding(.horizontal)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(spacing: 14) {
+                                ForEach(Array(forgotten.enumerated()), id: \.element.id) { i, t in
+                                    Button { player.play(forgotten, start: i, from: "Forgotten favorites") } label: {
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            ArtworkView(thumb: t.thumb, size: 300, corner: 12).frame(width: 140, height: 140)
+                                                .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
+                                            Text(t.title).font(.subheadline.weight(.medium)).lineLimit(1).frame(width: 140, alignment: .leading)
+                                            Text(t.artist).font(.caption).foregroundStyle(Theme.text2).lineLimit(1).frame(width: 140, alignment: .leading)
+                                        }
+                                    }
+                                    .buttonStyle(PressableStyle())
+                                    .contextMenu { TrackMenu(track: t) }
+                                }
+                            }
+                            .padding(.horizontal)
+                        }
+                    }
+                }
                 if !library.recentlyAdded.isEmpty {
                     AlbumShelf(title: "Recently added", albums: library.recentlyAdded)
                 }

@@ -393,6 +393,21 @@ final class LibraryStore: ObservableObject {
         return out
     }
 
+    /// songs you played a lot one to twelve months ago and haven't played since (like "Forgotten favorites")
+    var forgottenFavorites: [Track] {
+        let now = Date().timeIntervalSince1970
+        let recent = now - 30 * 86400, oldest = now - 365 * 86400
+        var counts: [String: Int] = [:]
+        var lately = Set<String>()
+        for p in allPlays where p.t >= oldest {
+            if p.t >= recent { lately.insert(p.k) } else { counts[p.k, default: 0] += 1 }
+        }
+        return counts.filter { $0.value >= 3 && !lately.contains($0.key) }
+            .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+            .prefix(20)
+            .compactMap { trackById[$0.key] }
+    }
+
     /// songs you've played most in the last month (at least twice)
     var onRepeat: [Track] {
         let since = Date().timeIntervalSince1970 - 30 * 86400

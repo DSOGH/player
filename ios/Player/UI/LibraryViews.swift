@@ -690,6 +690,8 @@ struct UserPlaylistView: View {
     @State private var sending = false
     @State private var suggestSeed = 0
     @State private var sugg: [Track] = []
+    @State private var query = ""
+    @State private var orderLabel = "In DJ order"
 
     var body: some View {
         if let p = library.userPlaylist(id) {
@@ -705,14 +707,40 @@ struct UserPlaylistView: View {
                 } else if p.undoOrder != nil {
                     undoBanner.listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
+                if !query.isEmpty {
+                    let q = query
+                    let shown = tracks.filter {
+                        $0.title.localizedCaseInsensitiveContains(q) || $0.artist.localizedCaseInsensitiveContains(q)
+                            || $0.album.localizedCaseInsensitiveContains(q)
+                    }
+                    if shown.isEmpty {
+                        Text("No songs in this playlist match “\(q)”").font(.footnote).foregroundStyle(Theme.text2)
+                            .listRowBackground(Color.clear)
+                    }
+                    ForEach(Array(shown.enumerated()), id: \.offset) { i, t in
+                        Button { player.play(shown, start: i, from: p.name) } label: { TrackRow(track: t) }
+                            .buttonStyle(.plain)
+                            .trackSwipes(t)
+                            .listRowBackground(Color.clear)
+                    }
+                } else {
                 ForEach(Array(tracks.enumerated()), id: \.offset) { i, t in
                     Button { player.play(tracks, start: i, from: p.name) } label: { TrackRow(track: t) }
                         .buttonStyle(.plain)
                         .trackSwipes(t, like: false) {
                             let w = library.webId(t)
-                            library.editPlaylist(id) { pl in
-                                if let k = pl.trackIds.firstIndex(of: w) { pl.trackIds.remove(at: k) }
+                            var at: Int?
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                                library.editPlaylist(id) { pl in
+                                    if let k = pl.trackIds.firstIndex(of: w) { pl.trackIds.remove(at: k); at = k }
+                                }
                             }
+                            guard let k = at else { return }
+                            app.showToast("Removed from \(p.name)", undo: {
+                                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                                    library.editPlaylist(id) { pl in pl.trackIds.insert(w, at: min(k, pl.trackIds.count)) }
+                                }
+                            })
                         }
                         .listRowBackground(Color.clear)
                 }
@@ -729,8 +757,10 @@ struct UserPlaylistView: View {
                         pl.trackIds = known + other
                     }
                 }
-                suggested(p)
+                }
+                if query.isEmpty { suggested(p) }
             }
+            .searchable(text: $query, prompt: "Find in playlist")
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(LinearGradient(colors: [Theme.accent2.opacity(0.4), Theme.bg], startPoint: .top, endPoint: .center).ignoresSafeArea())
@@ -807,7 +837,7 @@ struct UserPlaylistView: View {
             DownloadToggle(listId: "user:\(p.id)", title: p.name, thumb: tracks.first?.thumb, tracks: tracks)
             HStack(spacing: 10) {
                 smallButton("Add songs", "plus") { adding = true }
-                smallButton("DJ order", "wand.and.stars") { dj.run(id, library: library) }
+                smallButton("DJ order", "wand.and.stars") { orderLabel = "In DJ order"; dj.run(id, library: library) }
                     .disabled(tracks.count < 3 || dj.running)
                     .opacity(tracks.count < 3 ? 0.5 : 1)
                 if let url = PlaylistLink.url(library.wire(p, owner: profiles.active?.name)) {
@@ -818,6 +848,22 @@ struct UserPlaylistView: View {
                     }
                     .buttonStyle(PressableStyle())
                 }
+            }
+        }
+    }
+
+    /// put the playlist in a new order for good (with Undo); nil = just flip it
+    private func sort(_ p: UserPlaylist, _ what: String?, by less: @escaping (Track, Track) -> Bool) {
+        let known = library.tracks(in: p)
+        let ordered = what == nil ? Array(known.reversed()) : known.sorted(by: less)
+        let ids = ordered.map { library.webId($0) }
+        orderLabel = what.map { "Sorted by \($0)" } ?? "Reversed"
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+            library.editPlaylist(id) { pl in
+                let old = pl.trackIds
+                let set = Set(ids)
+                pl.trackIds = ids + old.filter { !set.contains($0) }
+                if pl.trackIds != old { pl.undoOrder = old }
             }
         }
     }
@@ -847,8 +893,9 @@ struct UserPlaylistView: View {
         HStack(spacing: 10) {
             Image(systemName: "wand.and.stars").foregroundStyle(Theme.accent)
             VStack(alignment: .leading, spacing: 1) {
-                Text("In DJ order").font(.subheadline.weight(.semibold))
-                Text("Tempo, key and energy flow from song to song").font(.caption2).foregroundStyle(Theme.text2)
+                Text(orderLabel).font(.subheadline.weight(.semibold))
+                Text(orderLabel == "In DJ order" ? "Tempo, key and energy flow from song to song" : "Not what you wanted? Undo puts it back")
+                    .font(.caption2).foregroundStyle(Theme.text2)
             }
             Spacer()
             Button { PlaylistDJ.undo(id, library: library) } label: {
@@ -907,8 +954,16 @@ struct UserPlaylistView: View {
     private func menu(_ p: UserPlaylist) -> some View {
         Menu {
             Button { adding = true } label: { Label("Add songs", systemImage: "plus") }
-            Button { dj.run(id, library: library) } label: { Label("Put in DJ order", systemImage: "wand.and.stars") }
+            Button { orderLabel = "In DJ order"; dj.run(id, library: library) } label: { Label("Put in DJ order", systemImage: "wand.and.stars") }
                 .disabled(dj.running)
+            Menu {
+                Button("Title") { sort(p, "title") { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending } }
+                Button("Artist") { sort(p, "artist") { ($0.artist.lowercased(), $0.album.lowercased(), $0.disc, $0.index) < ($1.artist.lowercased(), $1.album.lowercased(), $1.disc, $1.index) } }
+                Button("Album") { sort(p, "album") { ($0.album.lowercased(), $0.disc, $0.index) < ($1.album.lowercased(), $1.disc, $1.index) } }
+                Button("Newest release first") { sort(p, "release year") { $0.year > $1.year } }
+                Button("Shortest first") { sort(p, "length") { $0.duration < $1.duration } }
+                Button("Reverse the order") { sort(p, nil) { _, _ in false } }
+            } label: { Label("Sort by", systemImage: "arrow.up.arrow.down") }
             if p.undoOrder != nil {
                 Button { PlaylistDJ.undo(id, library: library) } label: { Label("Undo DJ order", systemImage: "arrow.uturn.backward") }
             }

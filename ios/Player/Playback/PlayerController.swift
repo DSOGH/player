@@ -97,6 +97,8 @@ final class PlayerController: ObservableObject {
     private var prepToken = 0
     private var preparedFor: String?
     private var prepFailures = 0
+    private var lastEndRescue: Double = 0
+    private var endProbe: (pos: Double, at: Double) = (-1, 0)
     private var lastPrepKick: Double = 0
     /// where the playing song really was, and when (a stopped engine reports where the song's segment began)
     private var livePos: (pos: Double, at: Double)?
@@ -225,6 +227,16 @@ final class PlayerController: ObservableObject {
         guard queue.indices.contains(target) else { return }
         index = target
         startCurrent(at: 0, autoplay: true)
+    }
+
+    /// take back a song you just queued (the toast's Undo)
+    func removeQueued(_ t: Track) {
+        guard activeMix == nil else { return }
+        let end = min(queuedEnd, queue.count)
+        guard end > index + 1, let i = queue[(index + 1)..<end].lastIndex(where: { $0.id == t.id }) else { return }
+        queue.remove(at: i)
+        queuedEnd -= 1
+        queueChanged()
     }
 
     func removeUpNext(at offsets: IndexSet) {
@@ -542,6 +554,7 @@ final class PlayerController: ObservableObject {
         }
         if let m = activeMix {
             let t = m.elapsed
+            watchIncoming(m, t)
             if !m.handedOver, t >= m.plan.handoverAt { handover(m) }
             if !m.aStopped, t >= m.plan.overlap + m.plan.tail {
                 m.aStopped = true
@@ -558,6 +571,18 @@ final class PlayerController: ObservableObject {
                 } else if p.style != .gapless {
                     makePlans()     // we're past it (after a seek): find another way
                 }
+            }
+        }
+
+        // the song ran out but iOS never said so (it can drop that in the background): move on now
+        // (either the clock runs on past the end, or it stands still right at the end)
+        if isPlaying, activeMix == nil, !isLoading, deck.duration > 1, pos >= deck.duration - 1 {
+            if abs(pos - endProbe.pos) > 0.05 { endProbe = (pos, CACurrentMediaTime()) }
+            let stuck = CACurrentMediaTime() - endProbe.at > 2.5
+            if (pos > deck.duration + 0.6 || stuck), CACurrentMediaTime() - lastEndRescue > 3 {
+                lastEndRescue = CACurrentMediaTime()
+                endProbe = (-1, CACurrentMediaTime())
+                deckEnded(deck)
             }
         }
 
@@ -594,6 +619,25 @@ final class PlayerController: ObservableObject {
             lastSave = now
             saveQueue()
         }
+    }
+
+    /// During a mix: if the incoming song should be playing but isn't moving (it didn't start on the audio
+    /// clock, or iOS stopped it), start it right where it should be, so the mix never turns into silence.
+    private func watchIncoming(_ m: ActiveMix, _ t: Double) {
+        guard !m.rescued, t > m.plan.bEntryOffset + 0.6 else { return }
+        let now = CACurrentMediaTime()
+        let bp = m.b.position
+        guard let probe = m.bProbe else { m.bProbe = (bp, now); return }
+        guard now - probe.at > 0.9 else { return }
+        if m.b.player.isPlaying, bp - probe.pos > 0.25 {
+            m.bProbe = (bp, now)
+            return
+        }
+        m.rescued = true
+        let expected = m.plan.bStart + (t - m.plan.bEntryOffset) * m.plan.rate
+        if !engine.engine.isRunning { try? engine.start() }
+        m.b.schedule(from: min(expected, max(0, m.b.duration - 1)))
+        m.b.play()
     }
 
     private func beginMix(_ p: MixPlan) {
