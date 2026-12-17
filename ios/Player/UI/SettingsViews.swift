@@ -719,6 +719,33 @@ struct SiriSettingsPage: View {
         List {
             SideStoreSigningNote()
 
+            Section {
+                Text("One shortcut for everything, that works with the phone locked and in CarPlay, and never opens Player. Make it in the Shortcuts app:")
+                    .font(.footnote)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("1. **Ask for Input**: prompt “What do you want to hear?”")
+                    Text("2. **URL Encode**: Provided Input")
+                    Text("3. **URL**: paste the link below, then tap **URL Encoded Text** above the keyboard to add it at the end")
+                    Text("4. **Get Contents of URL** (not Open URLs)")
+                    Text("5. Name it **DJ request**")
+                }
+                .font(.footnote)
+                Text(RemoteControl.shared.publishURL)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                Button {
+                    UIPasteboard.general.string = RemoteControl.shared.publishURL
+                    copied = RemoteControl.shared.publishURL
+                } label: {
+                    Label(copied == RemoteControl.shared.publishURL ? "Copied" : "Copy the link", systemImage: copied == RemoteControl.shared.publishURL ? "checkmark" : "doc.on.doc")
+                }
+            } header: {
+                Text("DJ request (locked phone & CarPlay)")
+            } footer: {
+                Text("Then “Hey Siri, DJ request” and say anything: “play Lucid Dreams”, “queue All Girls Are the Same”, “skip”, “pause”, “like this”, “add this to my gym playlist”, “sleep in 20 minutes”. The DJ voice says what it did. It reaches Player while Player is open or playing music. If Player has been paused a long time, iOS may have put it to sleep: open it once. The link is private to you; anyone who has it could send requests to your Player.")
+            }
+            .listRowBackground(Theme.card)
+
             if installer.items.isEmpty {
                 Section {
                     Text("17 ready-made Siri shortcuts (“Hey Siri, DJ request”, “DJ time”, “Switch it up”…) have to be signed on a Mac before iOS will add them. Send this to anyone with a Mac. They paste it into Terminal and press Return, and the shortcuts show up here by themselves.\n\nAdded the first batch already? Those had names Siri sends to its own music commands, so pause and skip never reached Player. Run the command again for the new ones, and delete the old ones in Shortcuts.")
