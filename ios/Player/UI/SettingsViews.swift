@@ -1,3 +1,4 @@
+import AppIntents
 import AVFoundation
 import SwiftUI
 
@@ -43,6 +44,7 @@ struct SettingsView: View {
                 row("Downloads", "arrow.down.circle.fill", .green, value: downloads.offlineMode ? "Offline mode" : "\(downloads.done.count) songs") {
                     DownloadSettingsPage()
                 }
+                row("Siri & Shortcuts", "mic.fill", .indigo, value: nil) { SiriSettingsPage() }
                 row("Notifications", "bell.badge.fill", .red, value: settings.notifyMessages ? "On" : "Off") { NotificationSettingsPage() }
                 row("Friends", "person.2.fill", .teal, value: nil) { FriendSettingsPage() }
             }
@@ -675,5 +677,57 @@ struct AboutPage: View {
             }
             .listRowBackground(Theme.card)
         }
+    }
+}
+
+/// What to say to Siri, and how to make your own words work
+struct SiriSettingsPage: View {
+    private let phrases: [(String, String)] = [
+        ("dial.medium.fill", "“Start the DJ in Player”"),
+        ("text.append", "“Queue a song in Player”, then say the song"),
+        ("play.fill", "“Song request in Player”, then say a song or artist"),
+        ("music.note.list", "“Play my playlist … in Player”"),
+        ("heart.fill", "“Play my liked songs in Player”"),
+        ("heart", "“Like this song in Player”"),
+        ("text.badge.plus", "“Add this song to a playlist in Player”"),
+        ("waveform", "“What's playing in Player”"),
+    ]
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(phrases, id: \.1) { p in
+                    Label(p.1, systemImage: p.0)
+                }
+            } header: {
+                Text("Say to Siri")
+            } footer: {
+                Text("You can say “DJ Player” instead of “Player”. Siri sends “Play [song] in Player” to Apple's music system, which only App Store apps can use, so for one song say “Song request in Player” and Siri asks what to play.")
+            }
+            .listRowBackground(Theme.card)
+
+            Section {
+                SiriTipView(intent: StartDJIntent())
+                    .listRowInsets(EdgeInsets())
+                ShortcutsLink()
+                    .shortcutsLinkStyle(.automaticOutline)
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
+            } footer: {
+                Text("Want your own words, like “Hey Siri, DJ time”? In the Shortcuts app tap +, add a Player action (Start the DJ, Song Request…), and name the shortcut what you'll say. Siri runs it by its name.")
+            }
+            .listRowBackground(Theme.card)
+
+            Section {
+                Text("If Siri says Player doesn't support the request, open Player once after installing or updating, then wait a minute: that's when the phone learns the phrases. Check they're there in Shortcuts › App Shortcuts › Player.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.text2)
+            }
+            .listRowBackground(Theme.card)
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.bg)
+        .navigationTitle("Siri & Shortcuts")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

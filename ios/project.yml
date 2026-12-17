@@ -56,6 +56,11 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         ITSAppUsesNonExemptEncryption: false
+        INAlternativeAppNames:
+          - INAlternativeAppName: DJ Player
+            INAlternativeAppNamePronunciationHint: D J Player
+          - INAlternativeAppName: my DJ
+            INAlternativeAppNamePronunciationHint: my D J
         UIApplicationShortcutItems:
           - UIApplicationShortcutItemType: com.dsogh.player.dj
             UIApplicationShortcutItemTitle: Start the DJ

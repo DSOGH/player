@@ -147,12 +147,20 @@ struct PlayerShortcuts: AppShortcutsProvider {
         AppShortcut(intent: AddSongToQueueIntent(), phrases: [
             "Add a song to my queue in \(.applicationName)",
             "Queue a song in \(.applicationName)",
+            "Queue up a song in \(.applicationName)",
             "Add a song to \(.applicationName)",
+            "Add to my \(.applicationName) queue",
+            "\(.applicationName) queue a song",
         ], shortTitle: "Queue a Song", systemImageName: "text.append")
         AppShortcut(intent: PlaySongIntent(), phrases: [
+            "Request a song in \(.applicationName)",
+            "Song request in \(.applicationName)",
+            "\(.applicationName) song request",
+            "Find a song in \(.applicationName)",
+            "Put on a song in \(.applicationName)",
             "Play a song in \(.applicationName)",
             "Play something in \(.applicationName)",
-        ], shortTitle: "Play a Song", systemImageName: "play.fill")
+        ], shortTitle: "Song Request", systemImageName: "play.fill")
         AppShortcut(intent: PlayPlaylistIntent(), phrases: [
             "Play \(\.$playlist) in \(.applicationName)",
             "Play my playlist \(\.$playlist) in \(.applicationName)",
@@ -168,12 +176,18 @@ struct PlayerShortcuts: AppShortcutsProvider {
         ], shortTitle: "Like This Song", systemImageName: "heart.fill")
         AppShortcut(intent: StartDJIntent(), phrases: [
             "Start the DJ in \(.applicationName)",
+            "Start the \(.applicationName) DJ",
+            "\(.applicationName) DJ",
+            "DJ in \(.applicationName)",
+            "Turn on the DJ in \(.applicationName)",
             "Start a DJ set in \(.applicationName)",
             "Mix my music in \(.applicationName)",
+            "Mix my music with \(.applicationName)",
         ], shortTitle: "Start the DJ", systemImageName: "dial.medium.fill")
         AppShortcut(intent: PlayLikedIntent(), phrases: [
             "Play my liked songs in \(.applicationName)",
             "Shuffle my liked songs in \(.applicationName)",
+            "My liked songs in \(.applicationName)",
         ], shortTitle: "Liked Songs", systemImageName: "heart.circle.fill")
         AppShortcut(intent: WhatsPlayingIntent(), phrases: [
             "What's playing in \(.applicationName)",
