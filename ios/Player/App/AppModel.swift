@@ -91,6 +91,16 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// a song link someone shared (dsoghplayer://song?…): play it, at its moment
+    func openSharedSong(_ s: SharedSong) {
+        guard let t = profiles.friends.match(s, in: library) else {
+            showToast("“\(s.title)” isn’t in your library")
+            return
+        }
+        player.play([t], from: "Shared with you", at: s.at ?? 0)
+        player.showNowPlaying = true
+    }
+
     func showToast(_ text: String) {
         toastTask?.cancel()
         toast = text

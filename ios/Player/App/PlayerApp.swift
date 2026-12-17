@@ -22,7 +22,11 @@ struct PlayerApp: App {
                 .onOpenURL { url in
                     // dsoghplayer://friend/<code>, or a website friend link
                     let s = url.absoluteString
-                    if FriendsService.parseCode(s) != nil { app.incomingFriendCode = s }
+                    if let song = SongLink.parse(url) {
+                        app.openSharedSong(song)
+                    } else if FriendsService.parseCode(s) != nil {
+                        app.incomingFriendCode = s
+                    }
                 }
                 .onChange(of: app.carMode) { _ in AppDelegate.refreshOrientation() }
         }
@@ -30,6 +34,7 @@ struct PlayerApp: App {
             switch p {
             case .background:
                 app.profiles.pushNow()
+                Notifier.scheduleRefresh()
             case .active:
                 Task { await app.profiles.pull() }
                 app.player.checkCar()
@@ -42,6 +47,12 @@ struct PlayerApp: App {
 
 @MainActor
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        Notifier.register()
+        Notifier.shared.start()
+        return true
+    }
+
     /// a normal phone stays upright (except in Car mode); an unfolded / big screen turns any way
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         if UIDevice.current.userInterfaceIdiom == .pad { return .all }

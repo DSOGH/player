@@ -59,6 +59,17 @@ jobs:
           zip -qry Player.ipa Payload
           ls -lh Player.ipa
 
+      - name: Package the CarPlay .ipa (ad-hoc signed with the CarPlay audio permission)
+        continue-on-error: true
+        working-directory: ios
+        run: |
+          rm -rf cp && mkdir -p cp/Payload
+          cp -R build/Release-iphoneos/Player.app cp/Payload/
+          codesign --force --sign - --timestamp=none --entitlements CarPlay.entitlements cp/Payload/Player.app
+          codesign -d --entitlements - cp/Payload/Player.app || true
+          (cd cp && zip -qry ../Player-CarPlay.ipa Payload)
+          ls -lh Player-CarPlay.ipa
+
       - uses: actions/upload-artifact@v4
         with:
           name: Player-ipa
@@ -69,7 +80,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete ios-latest -y --cleanup-tag || true
-          gh release create ios-latest ios/Player.ipa \
+          assets="ios/Player.ipa"
+          [ -f ios/Player-CarPlay.ipa ] && assets="$assets ios/Player-CarPlay.ipa"
+          gh release create ios-latest $assets \
             --title "Player for iOS (latest build)" \
-            --notes "Unsigned build from ${GITHUB_SHA::7}. Install with AltStore, SideStore or Sideloadly." \
+            --notes "Build from ${GITHUB_SHA::7}. Player.ipa: unsigned, install with AltStore, SideStore or Sideloadly. Player-CarPlay.ipa: carries the CarPlay permission in its signature, for TrollStore (or a signer that keeps an app's entitlements)." \
             --prerelease --target "$GITHUB_SHA"

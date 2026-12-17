@@ -336,6 +336,7 @@ final class FriendsService: ObservableObject {
     func markRead(_ id: String) {
         guard let i = list.firstIndex(where: { $0.id == id }), (list[i].unread ?? 0) > 0 else { return }
         list[i].unread = 0
+        Notifier.shared.setBadge(unread)
         persist()
     }
 
@@ -492,8 +493,10 @@ final class FriendsService: ObservableObject {
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                if UIApplication.shared.applicationState != .background { await self.poll() }
-                let wait: UInt64 = self.viewing != nil ? 3 : 15
+                // in the background it keeps listening while music plays (the app is awake then anyway)
+                let bg = UIApplication.shared.applicationState == .background
+                if !bg || AppModel.shared.player.isPlaying { await self.poll() }
+                let wait: UInt64 = bg ? 30 : self.viewing != nil ? 3 : 15
                 try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
             }
         }
@@ -537,6 +540,7 @@ final class FriendsService: ObservableObject {
                 list.append(nf)
                 removed[from] = nil
                 save()
+                Notifier.shared.friendAdded(name, id: from)
                 if myPhoto != nil { let body = profileBody(); Task { await send(nf, body, store: false) } }
             }
             return
@@ -544,7 +548,9 @@ final class FriendsService: ObservableObject {
         guard let i = list.firstIndex(where: { $0.id == from }), list[i].kid == kid else { return }
         switch type {
         case "np":
-            list[i].np = NowPlayingStatus(title: msg.string("title") ?? "", artist: msg.string("artist") ?? "")
+            let title = msg.string("title") ?? "", artist = msg.string("artist") ?? ""
+            if list[i].np?.title != title { Notifier.shared.nowPlaying(list[i], title: title, artist: artist) }
+            list[i].np = NowPlayingStatus(title: title, artist: artist)
             list[i].npAt = msg.double("at")
             persist()
         case "profile":
@@ -560,9 +566,11 @@ final class FriendsService: ObservableObject {
             guard let cm = JSONTools.decode(ChatMessage.self, clean) else { return }
             let had = chats[from]?.contains { $0.mid == cm.mid } ?? false
             add(cm, to: from)
-            if !had, viewing != from {
-                list[i].unread = (list[i].unread ?? 0) + 1
+            if !had, viewing != from || UIApplication.shared.applicationState != .active {
+                if viewing != from { list[i].unread = (list[i].unread ?? 0) + 1 }
                 persist()
+                Notifier.shared.message(from: list[i], cm, viewing: viewing == from)
+                Notifier.shared.setBadge(unread)
             }
         }
     }

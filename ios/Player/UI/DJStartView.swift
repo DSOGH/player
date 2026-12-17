@@ -313,11 +313,8 @@ struct DJStartView: View {
         var from = "DJ"
         switch mode {
         case .pick:
-            // a favourite to start from, and the rest from the same world of music
-            let seeds = library.onRepeat + library.likedTracks.shuffled().prefix(30) + library.history.prefix(40).compactMap { library.trackById[$0] }
-            guard let seed = seeds.filter({ !avoid.contains($0.id) }).randomElement() ?? library.tracks.randomElement() else { return }
-            set = [seed] + library.radio(seed: seed, exclude: [seed.id], count: n - 1, strict: true, avoid: avoid, avoidArtists: avoidArtists)
-            from = "DJ · \(seed.genre.split(separator: ";").first.map(String.init) ?? "your favourites")"
+            guard let r = DJBuilder.pick(library, n: n, avoid: avoid, avoidArtists: avoidArtists) else { return }
+            (set, from) = r
         case .like:
             guard let cur = player.current else { return }
             let more = library.radio(seed: cur, exclude: Set(player.queue.prefix(player.index + 1).map(\.id)), count: n, strict: true,
@@ -326,13 +323,7 @@ struct DJStartView: View {
             dismiss()
             return
         case .genres:
-            let wanted = Set(genres.map { $0.lowercased() })
-            let pool = library.tracks.filter { t in
-                !avoid.contains(t.id) && !avoidArtists.contains(t.artistKey) &&
-                    t.genre.lowercased().split(separator: ";").contains { wanted.contains($0.trimmingCharacters(in: .whitespaces)) }
-            }
-            set = spread(pool.shuffled(), n)
-            from = "DJ · " + genres.sorted().prefix(2).joined(separator: " + ")
+            (set, from) = DJBuilder.genres(library, genres, n: n, avoid: avoid, avoidArtists: avoidArtists)
         case .artists:
             let chosen = library.artists.filter { artists.contains($0.id) }
             var pool: [Track] = []
@@ -364,16 +355,36 @@ struct DJStartView: View {
         dismiss()
     }
 
-    /// no artist twice in a row if it can be helped
-    private func spread(_ list: [Track], _ n: Int) -> [Track] {
+}
+
+/// The DJ's sets, shared by the start screen and CarPlay
+@MainActor
+enum DJBuilder {
+    /// a favourite to start from, and the rest from the same world of music
+    static func pick(_ library: LibraryStore, n: Int, avoid: Set<String>, avoidArtists: Set<String>) -> ([Track], String)? {
+        let liked = Array(library.likedTracks.shuffled().prefix(30))
+        let recent: [Track] = library.history.prefix(40).compactMap { library.trackById[$0] }
+        let seeds: [Track] = library.onRepeat + liked + recent
+        guard let seed = seeds.filter({ !avoid.contains($0.id) }).randomElement() ?? library.tracks.randomElement() else { return nil }
+        let set = [seed] + library.radio(seed: seed, exclude: [seed.id], count: n - 1, strict: true, avoid: avoid, avoidArtists: avoidArtists)
+        return (set, "DJ · \(seed.genre.split(separator: ";").first.map(String.init) ?? "your favourites")")
+    }
+
+    static func genres(_ library: LibraryStore, _ genres: Set<String>, n: Int, avoid: Set<String>, avoidArtists: Set<String>) -> ([Track], String) {
+        let wanted = Set(genres.map { $0.lowercased() })
+        let pool = library.tracks.filter { t in
+            !avoid.contains(t.id) && !avoidArtists.contains(t.artistKey) &&
+                t.genre.lowercased().split(separator: ";").contains { wanted.contains($0.trimmingCharacters(in: .whitespaces)) }
+        }
+        // no artist more than three times
         var per: [String: Int] = [:]
         var out: [Track] = []
-        for t in list where per[t.artistKey, default: 0] < 3 {
+        for t in pool.shuffled() where per[t.artistKey, default: 0] < 3 {
             per[t.artistKey, default: 0] += 1
             out.append(t)
             if out.count >= n { break }
         }
-        return out
+        return (out, "DJ · " + genres.sorted().prefix(2).joined(separator: " + "))
     }
 }
 

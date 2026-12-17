@@ -413,6 +413,11 @@ struct FriendsView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.bg)
         .navigationTitle("Friends")
+        .task {
+            // the first time there are friends, ask to show their messages as notifications
+            await Notifier.shared.refreshStatus()
+            if !friends.list.isEmpty, Notifier.shared.allowed == nil { Notifier.shared.ask() }
+        }
         .refreshable { await friends.poll() }
         .sheet(isPresented: $showCode) { InviteSheet() }
         .sheet(isPresented: $scanning) {
@@ -667,13 +672,20 @@ struct ChatView: View {
                 }
                 Spacer(minLength: 4)
                 if let t = match {
-                    Button { player.play([t], from: "From \(friend?.shownName ?? "a friend")") } label: {
+                    Button { player.play([t], from: "From \(friend?.shownName ?? "a friend")", at: s.at ?? 0) } label: {
                         Image(systemName: "play.circle.fill").font(.system(size: 32)).foregroundStyle(Theme.accent)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableStyle(scale: 0.85))
+                    .contextMenu {
+                        Button { player.play([t], from: "From \(friend?.shownName ?? "a friend")") } label: { Label("Play from the start", systemImage: "backward.end") }
+                        Button { player.addToQueue([t]) } label: { Label("Add to Queue", systemImage: "text.append") }
+                    }
                 } else {
                     Text("Not in your library").font(.caption2).foregroundStyle(Theme.text3)
                 }
+            }
+            if let at = s.at, at >= 1 {
+                Label("Starts at \(formatTime(at))", systemImage: "clock").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
             }
             if let note, !note.isEmpty { Text(note).font(.subheadline) }
         }
@@ -685,7 +697,12 @@ struct ChatView: View {
     private var composer: some View {
         HStack(spacing: 10) {
             if let t = player.current, let f = friend {
-                Button { friends.sendSong(f, t, at: player.position) } label: {
+                Menu {
+                    Button { friends.sendSong(f, t) } label: { Label("Send “\(t.title)”", systemImage: "music.note") }
+                    Button { friends.sendSong(f, t, at: player.position) } label: {
+                        Label("Send from \(formatTime(player.position))", systemImage: "clock")
+                    }
+                } label: {
                     Image(systemName: "music.note.list").font(.title3).frame(width: 38, height: 38).background(Theme.card2, in: Circle())
                 }
                 .buttonStyle(.plain)
@@ -717,6 +734,8 @@ struct SendToFriendSheet: View {
     @EnvironmentObject var player: PlayerController
     @Environment(\.dismiss) private var dismiss
     @State private var note = ""
+    @State private var timed = false
+    @State private var at: Double = 0
 
     var body: some View {
         NavigationStack {
@@ -725,14 +744,40 @@ struct SendToFriendSheet: View {
                     TrackRow(track: track).listRowBackground(Theme.card)
                     TextField("Add a note (optional)", text: $note).listRowBackground(Theme.card)
                 }
+                Section {
+                    Toggle(isOn: $timed.animation(.spring(response: 0.3, dampingFraction: 0.8))) {
+                        Label(timed ? "Start at \(formatTime(at))" : "Start at a moment", systemImage: "clock")
+                    }
+                    if timed {
+                        Slider(value: $at, in: 0...max(1, track.duration - 1), step: 1)
+                        HStack {
+                            Text(formatTime(at)).monospacedDigit()
+                            Spacer()
+                            if player.current?.id == track.id {
+                                Button("Use where I am") { at = player.position.rounded() }.font(.caption.weight(.semibold))
+                            }
+                        }
+                        .font(.caption).foregroundStyle(Theme.text2)
+                    }
+                } footer: {
+                    Text(timed ? "Your friend’s player jumps straight to this moment." : "Off: they hear the song from the start.")
+                }
+                .listRowBackground(Theme.card)
+                Section {
+                    ShareLink(item: SongLink.url(track, at: timed ? at : 0),
+                              message: Text("\(track.title) — \(track.artist)\(timed ? " (from \(formatTime(at)))" : "")")) {
+                        Label("Share outside Player…", systemImage: "square.and.arrow.up")
+                    }
+                }
+                .listRowBackground(Theme.card)
                 Section("Send to") {
                     if friends.list.isEmpty {
                         Text("Add friends from your profile menu first.").foregroundStyle(Theme.text2)
                     }
                     ForEach(friends.list) { f in
                         Button {
-                            let at = player.current?.id == track.id ? player.position : 0
-                            friends.sendSong(f, track, at: at, note: note)
+                            friends.sendSong(f, track, at: timed ? at : 0, note: note)
+                            AppModel.shared.showToast("Sent to \(f.shownName)")
                             dismiss()
                         } label: {
                             HStack(spacing: 12) {
@@ -751,6 +796,35 @@ struct SendToFriendSheet: View {
             .navigationTitle("Send song")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .onAppear {
+                if player.current?.id == track.id, player.position > 5 {
+                    at = player.position.rounded()
+                    timed = true
+                }
+            }
         }
+    }
+}
+
+/// dsoghplayer://song?title=…&artist=…&at=83 — opens the song in Player (at that moment)
+enum SongLink {
+    static func url(_ t: Track, at: Double) -> URL {
+        var c = URLComponents()
+        c.scheme = "dsoghplayer"
+        c.host = "song"
+        var q = [URLQueryItem(name: "title", value: t.title), URLQueryItem(name: "artist", value: t.artist)]
+        if !t.album.isEmpty { q.append(URLQueryItem(name: "album", value: t.album)) }
+        if at >= 1 { q.append(URLQueryItem(name: "at", value: String(Int(at)))) }
+        c.queryItems = q
+        return c.url ?? URL(string: "dsoghplayer://song")!
+    }
+
+    static func parse(_ url: URL) -> SharedSong? {
+        guard url.scheme == "dsoghplayer", url.host == "song",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let title = items.first(where: { $0.name == "title" })?.value else { return nil }
+        func v(_ k: String) -> String? { items.first { $0.name == k }?.value }
+        return SharedSong(title: title, artist: v("artist") ?? "", album: v("album"), year: nil, duration: nil,
+                          at: v("at").flatMap(Double.init))
     }
 }

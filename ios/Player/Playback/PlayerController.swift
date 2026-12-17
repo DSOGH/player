@@ -127,7 +127,7 @@ final class PlayerController: ObservableObject {
 
     // MARK: - starting music
 
-    func play(_ tracks: [Track], start: Int = 0, from: String = "", shuffle: Bool = false) {
+    func play(_ tracks: [Track], start: Int = 0, from: String = "", shuffle: Bool = false, at: Double = 0) {
         guard !tracks.isEmpty else { return }
         var list = tracks
         var s = clamp(start, 0, tracks.count - 1)
@@ -151,7 +151,7 @@ final class PlayerController: ObservableObject {
         mixCount = 0
         recentStyles = []
         voice.reset()
-        startCurrent(at: 0, autoplay: true)
+        startCurrent(at: at, autoplay: true)
         saveQueue()
     }
 
