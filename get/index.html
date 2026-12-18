@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Get Player for iPhone</title>
+  <meta name="description" content="Your Plex music, mixed like a DJ. Get Player on your iPhone in a few taps.">
+  <meta name="theme-color" content="#0e0e12">
+  <meta name="color-scheme" content="dark">
+  <meta property="og:title" content="Get Player for iPhone">
+  <meta property="og:description" content="Your Plex music, mixed like a DJ. Free, a few taps.">
+  <meta property="og:image" content="https://github.com/DSOGH/player/releases/download/ios-latest/icon.png">
+  <link rel="icon" type="image/png" href="../icons/icon-192.png">
+  <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+  <style>
+    :root { --accent: #fa2d48; --bg: #0e0e12; --card: #1c1c23; --card2: #26262f; --text: #f5f5f7; --text2: #a1a1aa; --text3: #6b6b75; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+    main { max-width: 520px; margin: 0 auto; padding: calc(28px + env(safe-area-inset-top)) 18px calc(40px + env(safe-area-inset-bottom)); }
+    header { text-align: center; margin-bottom: 26px; }
+    header img { width: 108px; height: 108px; border-radius: 24px; box-shadow: 0 12px 40px rgba(250, 45, 72, .35); }
+    h1 { font-size: 30px; margin: 16px 0 4px; letter-spacing: -.02em; }
+    header p { margin: 0; color: var(--text2); }
+    .card { background: var(--card); border-radius: 18px; padding: 18px; margin: 14px 0; }
+    .step { display: flex; gap: 14px; }
+    .num { flex: none; width: 30px; height: 30px; border-radius: 50%; background: var(--accent); color: #fff; font-weight: 700; display: grid; place-items: center; font-size: 15px; }
+    .step h2 { font-size: 18px; margin: 2px 0 6px; }
+    .step p, .step li { color: var(--text2); margin: 6px 0; font-size: 15px; }
+    .step ul { padding-left: 18px; margin: 6px 0; }
+    b, strong { color: var(--text); font-weight: 600; }
+    .btn { display: block; width: 100%; text-align: center; text-decoration: none; border: 0; cursor: pointer; font: 600 16px/1 inherit; font-family: inherit; padding: 15px; border-radius: 14px; margin-top: 10px; background: var(--accent); color: #fff; }
+    .btn.alt { background: var(--card2); color: var(--text); }
+    .row { display: flex; gap: 8px; } .row .btn { flex: 1; }
+    code { font: 12px ui-monospace, Menlo, monospace; color: var(--text2); word-break: break-all; background: var(--card2); padding: 8px 10px; border-radius: 10px; display: block; margin-top: 8px; }
+    .note { background: rgba(250, 45, 72, .12); border: 1px solid rgba(250, 45, 72, .35); color: var(--text); border-radius: 14px; padding: 12px 14px; font-size: 14px; margin: 14px 0; }
+    details { color: var(--text2); font-size: 15px; } summary { color: var(--text); font-weight: 600; cursor: pointer; padding: 4px 0; }
+    details p { margin: 8px 0; }
+    a { color: var(--accent); }
+    footer { text-align: center; color: var(--text3); font-size: 13px; margin-top: 26px; }
+    .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: #fff; color: #000; padding: 10px 16px; border-radius: 999px; font-weight: 600; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+    .toast.on { opacity: 1; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="https://github.com/DSOGH/player/releases/download/ios-latest/icon.png" onerror="this.src='../icons/apple-touch-icon.png'" alt="">
+    <h1>Player</h1>
+    <p>Your Plex music, mixed like a DJ. Free for iPhone.</p>
+  </header>
+
+  <div class="note" id="notPhone" hidden>Open this page on the iPhone you want Player on. You can also send it to yourself with the Share button at the bottom.</div>
+
+  <section class="card step">
+    <div class="num">1</div>
+    <div>
+      <h2>Get SideStore (one time)</h2>
+      <p>Player isn’t on the App Store. <b>SideStore</b> installs it for free with your normal Apple ID, no paid account needed.</p>
+      <p>Setting up SideStore takes about 10 minutes and needs a computer <b>once</b>. After that everything happens on your phone.</p>
+      <a class="btn alt" href="https://sidestore.io" target="_blank" rel="noopener">SideStore setup guide</a>
+      <p style="font-size:13px">Already have SideStore or AltStore? Skip to step 2.</p>
+    </div>
+  </section>
+
+  <section class="card step">
+    <div class="num">2</div>
+    <div>
+      <h2>Add Player to SideStore</h2>
+      <p>Tap the button for the app you have and tap <b>Add</b>.</p>
+      <a class="btn" id="addSide" href="#">Add to SideStore</a>
+      <div class="row">
+        <a class="btn alt" id="addAlt" href="#">Add to AltStore</a>
+        <button class="btn alt" id="copySource">Copy link</button>
+      </div>
+      <p style="font-size:13px">Button not working? In SideStore go to <b>Sources › +</b> and paste the link.</p>
+      <code id="sourceText"></code>
+    </div>
+  </section>
+
+  <section class="card step">
+    <div class="num">3</div>
+    <div>
+      <h2>Install Player</h2>
+      <ul>
+        <li>In SideStore open <b>Browse</b>, find <b>Player</b> and tap <b>Free</b>.</li>
+        <li>If it asks about app extensions, pick <b>Keep App Extensions</b> so the widgets work.</li>
+        <li>Sign in with your Apple ID if SideStore asks.</li>
+      </ul>
+      <p style="font-size:13px">If iPhone says “Untrusted Developer”: go to <b>Settings › General › VPN &amp; Device Management</b>, tap your Apple ID and tap <b>Trust</b>. If it asks for <b>Developer Mode</b>, turn it on in <b>Settings › Privacy &amp; Security</b>.</p>
+    </div>
+  </section>
+
+  <section class="card step">
+    <div class="num">4</div>
+    <div>
+      <h2>Sign in with Plex</h2>
+      <p>Open Player and tap <b>Sign in with Plex</b>. Your music comes from a Plex server.</p>
+      <p><b>No Plex server?</b> Make a free Plex account at <a href="https://www.plex.tv" target="_blank" rel="noopener">plex.tv</a> and send your Plex username or email to whoever sent you this link. They can share their music with you on Plex (<b>Settings › Manage Library Access</b>).</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <details>
+      <summary>Good to know</summary>
+      <p><b>Keep it working:</b> free Apple IDs make sideloaded apps stop after 7 days. SideStore renews Player for you when you open it, so open SideStore about once a week. If Player won’t open, open SideStore and tap <b>Refresh All</b>.</p>
+      <p><b>Updates:</b> new versions show up in SideStore under <b>My Apps</b>. Tap <b>Update</b>.</p>
+      <p><b>Limits:</b> a free Apple ID can have 3 sideloaded apps at a time, SideStore included.</p>
+      <p><b>Use a computer instead?</b> Download the app file and install it with Sideloadly or AltServer:</p>
+      <a class="btn alt" href="https://github.com/DSOGH/player/releases/download/ios-latest/Player.ipa">Download Player.ipa</a>
+      <p><b>Not on iPhone?</b> Use the web version in any browser: <a href="../">open the web player</a>.</p>
+    </details>
+  </section>
+
+  <button class="btn" id="share">Send this to a friend</button>
+
+  <footer>Player is a personal project and isn’t made by Apple, Plex or SideStore.</footer>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+  const SOURCE = 'https://github.com/DSOGH/player/releases/download/ios-latest/source.json';
+  const PAGE = 'https://dsogh.github.io/player/get/';
+  const enc = encodeURIComponent(SOURCE);
+  document.getElementById('addSide').href = 'sidestore://source?url=' + enc;
+  document.getElementById('addAlt').href = 'altstore://source?url=' + enc;
+  document.getElementById('sourceText').textContent = SOURCE;
+
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (!ios) document.getElementById('notPhone').hidden = false;
+
+  const toast = (t) => { const el = document.getElementById('toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), 1800); };
+  const copy = async (text, said) => {
+    try { await navigator.clipboard.writeText(text); toast(said); }
+    catch { prompt('Copy this:', text); }
+  };
+  document.getElementById('copySource').onclick = () => copy(SOURCE, 'Link copied');
+  document.getElementById('share').onclick = async () => {
+    const data = { title: 'Player', text: 'Get Player, a music app that mixes your music like a DJ 🎧', url: PAGE };
+    if (navigator.share) { try { await navigator.share(data); } catch {} }
+    else copy(PAGE, 'Page link copied');
+  };
+</script>
+</body>
+</html>
