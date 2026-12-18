@@ -720,7 +720,7 @@ struct SiriSettingsPage: View {
             SideStoreSigningNote()
 
             Section {
-                Text("One shortcut for everything, that works with the phone locked and in CarPlay, and never opens Player. Make it in the Shortcuts app:")
+                Text("One shortcut for everything. It works with the phone locked and in CarPlay, never opens Player, and is the same for everyone, so you can share it with friends who have Player. Make it in the Shortcuts app:")
                     .font(.footnote)
                 VStack(alignment: .leading, spacing: 6) {
                     Text("1. **Ask for Input**: prompt “What do you want to hear?”")
@@ -730,19 +730,19 @@ struct SiriSettingsPage: View {
                     Text("5. Name it **DJ request**")
                 }
                 .font(.footnote)
-                Text(RemoteControl.shared.publishURL)
+                Text(LocalServer.sayURL)
                     .font(.caption.monospaced())
                     .textSelection(.enabled)
                 Button {
-                    UIPasteboard.general.string = RemoteControl.shared.publishURL
-                    copied = RemoteControl.shared.publishURL
+                    UIPasteboard.general.string = LocalServer.sayURL
+                    copied = LocalServer.sayURL
                 } label: {
-                    Label(copied == RemoteControl.shared.publishURL ? "Copied" : "Copy the link", systemImage: copied == RemoteControl.shared.publishURL ? "checkmark" : "doc.on.doc")
+                    Label(copied == LocalServer.sayURL ? "Copied" : "Copy the link", systemImage: copied == LocalServer.sayURL ? "checkmark" : "doc.on.doc")
                 }
             } header: {
-                Text("DJ request (locked phone & CarPlay)")
+                Text("DJ request (locked phone, CarPlay, friends)")
             } footer: {
-                Text("Then “Hey Siri, DJ request” and say anything: “play Lucid Dreams”, “queue All Girls Are the Same”, “skip”, “pause”, “like this”, “add this to my gym playlist”, “sleep in 20 minutes”. The DJ voice says what it did. It reaches Player while Player is open or playing music. If Player has been paused a long time, iOS may have put it to sleep: open it once. The link is private to you; anyone who has it could send requests to your Player.")
+                Text("Then “Hey Siri, DJ request” and say anything: “play Lucid Dreams”, “queue All Girls Are the Same”, “skip”, “pause”, “like this”, “add this to my gym playlist”, “sleep in 20 minutes”. Siri says what Player did. The link only reaches Player on the same iPhone, while Player is open or playing music (open it once if it's been paused a long time).\n\nTo share: in Shortcuts, press and hold DJ request › Share › Copy iCloud Link, and send that to friends who have Player.")
             }
             .listRowBackground(Theme.card)
 

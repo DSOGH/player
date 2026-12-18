@@ -75,6 +75,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         IntentLog.add("app launched (\(application.applicationState == .background ? "in the background" : "opened"))")
         URLActions.watchVisits()
         RemoteControl.shared.start()
+        LocalServer.shared.start()
         WidgetBridge.shared.start()
         WidgetRemote.shared.start()
         // tell iOS about the Siri phrases and playlists every launch (some installs only pick them up then)
