@@ -33,7 +33,7 @@ source = {
     "subtitle": "The DJ music player for Plex",
     "description": blurb,
     "iconURL": icon,
-    "website": f"https://github.com/{repo}",
+    "website": "https://dsogh.github.io/player/get/",
     "tintColor": tint,
     "featuredApps": [bundle],
     "apps": [

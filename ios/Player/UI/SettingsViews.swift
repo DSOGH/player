@@ -59,6 +59,13 @@ struct SettingsView: View {
                 row("About", "info.circle.fill", .blue, value: version) { AboutPage() }
             }
             .listRowBackground(Theme.card)
+
+            Section {
+                row("Share Player", "square.and.arrow.up.fill", .pink, value: nil) { SharePlayerPage() }
+            } footer: {
+                Text("Get Player for your friends: show them the code or send them the link.")
+            }
+            .listRowBackground(Theme.card)
         }
         .scrollContentBackground(.hidden)
         .background(Theme.bg)
@@ -87,6 +94,84 @@ struct SettingsView: View {
                 Spacer()
                 if let value { Text(value).foregroundStyle(Theme.text2).lineLimit(1) }
             }
+        }
+    }
+}
+
+/// a page friends can scan or get sent, to install Player themselves
+struct SharePlayerPage: View {
+    static let link = URL(string: "https://dsogh.github.io/player/get/")!
+    @State private var copied = false
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 22) {
+                VStack(spacing: 6) {
+                    Text("Get Player").font(.title.bold())
+                    Text("Your friend scans this with their iPhone Camera and follows the steps. It’s free.")
+                        .font(.subheadline).foregroundStyle(Theme.text2).multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 24)
+
+                PlainQR(text: Self.link.absoluteString)
+                    .frame(width: 230, height: 230)
+                    .padding(18)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+
+                VStack(spacing: 10) {
+                    ShareLink(item: Self.link, subject: Text("Get Player"),
+                              message: Text("Get Player 🎧 It mixes your music like a DJ. Follow the steps here:")) {
+                        Label("Send the link", systemImage: "square.and.arrow.up")
+                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
+                            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .foregroundStyle(.white)
+                    }
+                    Button {
+                        UIPasteboard.general.url = Self.link
+                        copied = true
+                    } label: {
+                        Label(copied ? "Copied" : "Copy link", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                }
+                .padding(.horizontal, 24)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("What they’ll need").font(.headline)
+                    Text("• SideStore, which installs Player with a free Apple ID. They need a computer once to set it up.")
+                    Text("• Music on Plex. If they don’t have a Plex server, share yours: on Plex go to Settings › Manage Library Access and add their Plex account.")
+                    Text("• After that, Player updates from SideStore like any app.")
+                }
+                .font(.subheadline).foregroundStyle(Theme.text2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.horizontal, 24)
+            }
+            .padding(.vertical, 24)
+        }
+        .background(Theme.bg)
+        .navigationTitle("Share Player")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// a plain square QR code that the Camera app reads
+struct PlainQR: View {
+    let text: String
+    var body: some View {
+        let m = QRMatrix.make(text) ?? []
+        Canvas { ctx, size in
+            guard let n = m.first?.count, n > 0 else { return }
+            let cell = min(size.width, size.height) / CGFloat(n)
+            var path = Path()
+            for (y, row) in m.enumerated() {
+                for (x, on) in row.enumerated() where on {
+                    path.addRect(CGRect(x: CGFloat(x) * cell, y: CGFloat(y) * cell, width: cell + 0.5, height: cell + 0.5))
+                }
+            }
+            ctx.fill(path, with: .color(.black))
         }
     }
 }
