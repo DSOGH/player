@@ -327,7 +327,8 @@ final class DJVoice: NSObject {
         return true
     }
 
-    private func sayWithSystemVoice(_ text: String) {
+    private func sayWithSystemVoice(_ line: String) {
+        let text = Pronounce.spoken(line)
         // sentence by sentence, with small pauses: sounds far less robotic than one long utterance
         let parts = text.split(whereSeparator: { ".!?".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let v = systemVoice
@@ -537,8 +538,10 @@ enum VoiceMaker {
     }()
 
     /// a sound file of the line in the chosen voice (cached), or nil (then the iPhone voice reads it)
-    static func audio(for text: String, engine: VoiceEngine) async -> URL? {
+    static func audio(for line: String, engine: VoiceEngine) async -> URL? {
         guard let keyName = engine.keyName, let key = Keychain.get(keyName) else { return nil }
+        // names said the way they sound ("Juice WRLD" → "Juice World")
+        let text = Pronounce.spoken(line)
         let s = Settings.shared
         let voice: String
         switch engine {

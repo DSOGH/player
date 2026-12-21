@@ -261,6 +261,120 @@ struct VerticalSlider: View {
 
 // MARK: - DJ voice
 
+/// fix how the DJ says a name: "written like this" → "say it like this"
+struct PronunciationsPage: View {
+    @EnvironmentObject var player: PlayerController
+    @State private var mine: [String: String] = Pronounce.custom
+    @State private var written = ""
+    @State private var said = ""
+    @State private var showBuiltIn = false
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Written as (like Lil Yachty)", text: $written)
+                    .autocorrectionDisabled().textInputAutocapitalization(.never)
+                TextField("Say it like (like Lil Yah-tee)", text: $said)
+                    .autocorrectionDisabled().textInputAutocapitalization(.never)
+                HStack {
+                    Button {
+                        player.voice.say(said.isEmpty ? written : said)
+                    } label: {
+                        Label("Hear it", systemImage: "play.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(said.isEmpty && written.isEmpty)
+                    Spacer()
+                    Button("Save") { save() }
+                        .buttonStyle(.borderless)
+                        .fontWeight(.semibold)
+                        .disabled(written.trimmingCharacters(in: .whitespaces).isEmpty || said.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                if let t = player.current {
+                    Menu {
+                        Button(t.artist) { pick(t.artist) }
+                        Button(t.title) { pick(t.title) }
+                        if !t.album.isEmpty, t.album != t.title { Button(t.album) { pick(t.album) } }
+                    } label: {
+                        Label("Use the song that’s on", systemImage: "music.note")
+                    }
+                }
+            } header: {
+                Text("Add a fix")
+            } footer: {
+                Text("Spell it the way it sounds. Hyphens between parts help: “Yah-tee”, “Ten-tah-see-on”. With ElevenLabs, each listen uses a few credits.")
+            }
+
+            if !mine.isEmpty {
+                Section("Yours") {
+                    ForEach(mine.keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }, id: \.self) { k in
+                        Button {
+                            player.voice.say("Here’s \(k).")
+                        } label: {
+                            row(k, mine[k] ?? "")
+                        }
+                        .swipeActions {
+                            Button(role: .destructive) { remove(k) } label: { Label("Delete", systemImage: "trash") }
+                            Button { written = k; said = mine[k] ?? "" } label: { Label("Edit", systemImage: "pencil") }.tint(.blue)
+                        }
+                    }
+                }
+            }
+
+            Section {
+                DisclosureGroup("Already fixed (\(builtIn.count))", isExpanded: $showBuiltIn) {
+                    ForEach(builtIn.map { $0.written }, id: \.self) { k in
+                        Button {
+                            player.voice.say("Here’s \(k).")
+                        } label: {
+                            row(k, Pronounce.builtIn[k] ?? "")
+                        }
+                    }
+                }
+            } footer: {
+                Text("Tap a name to hear the DJ say it. To change one of these, add a fix with the same name.")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.bg)
+        .navigationTitle("Pronunciations")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var builtIn: [(written: String, said: String)] {
+        Pronounce.builtIn.filter { $0.key != $0.value && $0.key.count > 3 }
+            .sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }
+            .map { (written: $0.key, said: $0.value) }
+    }
+
+    private func row(_ w: String, _ s: String) -> some View {
+        HStack {
+            Text(w).foregroundStyle(.white)
+            Spacer()
+            Text(s).foregroundStyle(Theme.text2)
+            Image(systemName: "speaker.wave.2").font(.caption).foregroundStyle(Theme.text3)
+        }
+    }
+
+    private func pick(_ name: String) {
+        written = name
+        if said.isEmpty { said = Pronounce.spoken(name) }
+    }
+
+    private func save() {
+        let w = written.trimmingCharacters(in: .whitespaces), s = said.trimmingCharacters(in: .whitespaces)
+        guard !w.isEmpty, !s.isEmpty else { return }
+        mine[w] = s
+        Pronounce.custom = mine
+        written = ""; said = ""
+    }
+
+    private func remove(_ k: String) {
+        mine[k] = nil
+        Pronounce.custom = mine
+    }
+}
+
 struct VoiceSettingsView: View {
     /// redraws when the accent color moves (RGB / Album colors)
     @ObservedObject private var accentLive = AccentLive.shared
@@ -426,6 +540,19 @@ struct VoiceSettingsView: View {
                 Text("Script")
             } footer: {
                 Text("With an OpenRouter key, an AI writes a fresh line for every song — what you'd hear from a real host. Without one, the DJ uses its own hand-written lines.")
+            }
+
+            Section {
+                NavigationLink { PronunciationsPage() } label: {
+                    HStack {
+                        Text("Name pronunciations")
+                        Spacer()
+                        let n = Pronounce.custom.count
+                        Text(n == 0 ? "Built-in" : "\(n) of yours").foregroundStyle(Theme.text2)
+                    }
+                }
+            } footer: {
+                Text("Says names like Juice WRLD and Lil Yachty the right way. Add your own for any artist or song it gets wrong.")
             }
 
             Section {
