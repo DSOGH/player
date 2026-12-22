@@ -249,7 +249,7 @@ final class DJVoice: NSObject {
 
     /// Say one short line now, in the chosen voice (what a Siri request found, the song that's on)
     /// `raw`: say it exactly as typed, without the name fixes (for trying spellings)
-    func say(_ text: String, waitUpTo: Double = 5, raw: Bool = false, test: Bool = false) {
+    func say(_ text: String, waitUpTo: Double = 5, raw: Bool = false, test: Bool = false, voice: String? = nil) {
         if test { stop() }
         let p = Prepared(trackId: "say-\(UUID().uuidString)", fallback: text)
         p.text = text
@@ -257,7 +257,7 @@ final class DJVoice: NSObject {
         let t0 = Date()
         if test { VoiceStatus.shared.busy = true }
         p.task = Task {
-            if engine != .system { p.file = await VoiceMaker.audio(for: text, engine: engine, raw: raw) }
+            if engine != .system { p.file = await VoiceMaker.audio(for: text, engine: engine, raw: raw, voiceOverride: voice) }
             p.seconds = Date().timeIntervalSince(t0)
             p.done = true
         }
@@ -753,7 +753,7 @@ enum VoiceMaker {
     }()
 
     /// a sound file of the line in the chosen voice (cached), or nil (then the iPhone voice reads it)
-    static func audio(for line: String, engine: VoiceEngine, raw: Bool = false) async -> URL? {
+    static func audio(for line: String, engine: VoiceEngine, raw: Bool = false, voiceOverride: String? = nil) async -> URL? {
         guard let keyName = engine.keyName, let key = Keychain.get(keyName) else { return nil }
         let s = Settings.shared
         let dj = DJProfile.shared
@@ -762,11 +762,11 @@ enum VoiceMaker {
         let text = raw ? VoiceText.finish(VoiceText.display(line)) : VoiceText.forVoice(line, keepTags: keepTags)
         let voice: String
         switch engine {
-        case .elevenLabs: voice = s.elevenVoiceId
+        case .elevenLabs: voice = voiceOverride ?? s.elevenVoiceId
         default: voice = s.cloudVoice
         }
         let extra = engine == .elevenLabs ? "|\(s.elevenModel.rawValue)|\(dj.stability)|\(dj.style)|\(dj.speed)" : ""
-        let tag = SHA256.hash(data: Data("\(engine.rawValue)|\(voice)\(extra)|\(text)|trim3".utf8)).map { String(format: "%02x", $0) }.joined()
+        let tag = SHA256.hash(data: Data("\(engine.rawValue)|\(voice)\(extra)|\(text)|trim4".utf8)).map { String(format: "%02x", $0) }.joined()
         let ext = engine == .openRouter ? "wav" : "mp3"
         let url = dir.appendingPathComponent("\(tag).\(ext)")
         let cleaned = dir.appendingPathComponent("\(tag).caf")
@@ -900,7 +900,8 @@ enum VoiceMaker {
     /// to be used from apps) or that model, it falls back to what it can, and says why in Settings.
     /// `exact` is false when a stand-in voice read it.
     /// the audio and where its last letter ends, out of a /with-timestamps answer
-    private static func timed(_ json: Data) -> (Data, Double?)? {
+    /// `realCount`: how many characters of what was sent are the real line (a throwaway word after it gets cut off)
+    private static func timed(_ json: Data, realCount: Int) -> (Data, Double?)? {
         guard let j = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
               let b64 = j["audio_base64"] as? String, let audio = Data(base64Encoded: b64), audio.count > 1000 else { return nil }
         var end: Double?
@@ -908,7 +909,9 @@ enum VoiceMaker {
            let chars = a["characters"] as? [String], let ends = a["character_end_times_seconds"] as? [Double], chars.count == ends.count {
             // the last real letter, not a full stop or a [tag]'s bracket
             var inTag = false
-            for i in chars.indices.reversed() {
+            // only within the real line (the alignment follows the text that was sent, letter by letter)
+            let upTo = chars.count >= realCount ? realCount : chars.count
+            for i in (0..<upTo).reversed() {
                 let c = chars[i]
                 if c == "]" || c == ">" { inTag = true; continue }
                 if c == "[" || c == "<" { inTag = false; continue }
@@ -939,20 +942,25 @@ enum VoiceMaker {
             // like a person does instead of staying up (v3 doesn't take pause marks)
             let spoken = model == .v3 ? said : said + " <break time=\"0.5s\" />"
             var body: [String: Any] = ["text": spoken, "model_id": model.rawValue, "voice_settings": vs]
+            // With timings, a throwaway word follows the line: voices go strange on the very last words they're given
+            // (staying up, a gasp of breath), so the real line is never last, and it's cut off right where it ends.
+            var timedBody = body
+            timedBody["text"] = model == .v3 ? said + " Okay." : said + " <break time=\"0.6s\" /> Okay."
             // keeps the accent English on the models that can be told (short lines can drift otherwise)
             if model == .flash || model == .turbo { body["language_code"] = "en" }
             let timeout: TimeInterval = model == .v3 ? 25 : 15
             // with the timing of every letter, so the end can be cut cleanly right after the last word
             let timedURL = "https://api.elevenlabs.io/v1/text-to-speech/\(id)/with-timestamps?output_format=mp3_44100_128"
             let plainURL = "https://api.elevenlabs.io/v1/text-to-speech/\(id)?output_format=mp3_44100_128"
-            var r = await send(post(timedURL, headers: ["xi-api-key": key], body: body, timeout: timeout))
+            var r = await send(post(timedURL, headers: ["xi-api-key": key], body: timedBody, timeout: timeout))
             if r.status == 429 && r.code != "quota_exceeded" {
                 // busy (the free plan allows few at once): one more go in a moment
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
-                r = await send(post(timedURL, headers: ["xi-api-key": key], body: body, timeout: timeout))
+                r = await send(post(timedURL, headers: ["xi-api-key": key], body: timedBody, timeout: timeout))
             }
             if let d = r.data {
-                if let t = timed(d) {
+                // only usable if we know where the real line ends (or the throwaway word would be heard)
+                if let t = timed(d, realCount: said.count), t.1 != nil {
                     r.data = t.0
                     r.speechEnd = t.1
                     return r

@@ -257,6 +257,15 @@ struct DJTestPage: View {
                     }
                     .buttonStyle(.borderless)
                     .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty || status.busy)
+                    if settings.voiceEngine == .elevenLabs, settings.elevenVoiceId != VoiceMaker.defaultElevenVoice {
+                        Button {
+                            player.voice.say(typed, test: true, voice: VoiceMaker.defaultElevenVoice)
+                        } label: {
+                            Label("In Brian’s voice", systemImage: "person.wave.2")
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty || status.busy)
+                    }
                     Spacer()
                     if settings.voiceEngine == .elevenLabs, settings.elevenModel == .v3 {
                         Menu("Add a reaction") {
@@ -273,6 +282,9 @@ struct DJTestPage: View {
                 Text(settings.voiceEngine == .elevenLabs && settings.elevenModel == .v3
                      ? "v3 acts out reactions in brackets, like [laughs] or [excited]."
                      : "Try different punctuation: commas add a breath, an exclamation mark adds energy.")
+                     + Text(settings.voiceEngine == .elevenLabs && settings.elevenVoiceId != VoiceMaker.defaultElevenVoice
+                        ? " “In Brian’s voice” says the same line in one of ElevenLabs’ own voices: if Brian sounds natural and yours doesn’t, it’s the voice itself (a cloned voice copies how the sample recording talked, including going up at the end)."
+                        : "")
             }
 
             Section {
