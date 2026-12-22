@@ -3,8 +3,9 @@ import AVFoundation
 /// Voice services sometimes leave the start of a breath at the very end of a line, cut off mid-sound,
 /// which sounds like a sharp little gasp. This takes it off, trims the silence and fades the end out softly.
 enum VoiceTrim {
-    /// Writes a cleaned copy of `src` to `out` (a .caf). nil if the file couldn't be read or written.
-    static func clean(_ src: URL, to out: URL) -> URL? {
+    /// Writes a cleaned copy of `src` to `out` (a .caf). `speechEnd`: where the last word ends, in seconds, when the
+    /// voice service said so. nil if the file couldn't be read or written.
+    static func clean(_ src: URL, to out: URL, speechEnd: Double? = nil) -> URL? {
         guard let file = try? AVAudioFile(forReading: src) else { return nil }
         let format = file.processingFormat
         let total = AVAudioFrameCount(file.length)
@@ -27,40 +28,42 @@ enum VoiceTrim {
         }
         let peak = rms.max() ?? 0
         guard peak > 0.002 else { return nil }
-        let quiet = peak * 0.06
 
-        // where the sound really ends
         var end = count
-        while end > 1, rms[end - 1] < peak * 0.02 { end -= 1 }
-        // stopped dead in the middle of a sound? (speech fades away; a chopped breath doesn't)
-        let tail = rms[max(0, end - 2)..<end].max() ?? 0
-        let after: Float = end < count ? rms[end] : 0
-        let chopped = tail > peak * 0.12 && after < peak * 0.01
-
-        // the last little sound after the last pause
-        var i = end - 1
-        while i > 0, rms[i] < quiet { i -= 1 }
-        while i > 0, rms[i] >= quiet { i -= 1 }
-        let gapEnd = i + 1
-        var gapStart = i
-        while gapStart > 0, rms[gapStart - 1] < quiet { gapStart -= 1 }
-        let gap = gapEnd - gapStart, seg = end - gapEnd
-        let segMax = seg > 0 ? (rms[gapEnd..<end].max() ?? 0) : 0
-        var fadeMs = 60
-        if gapStart > count / 3, seg > 0, seg <= 40 {
-            // a breath: cut off at the end, or quiet and breathy (a word ending in "t" or "d" is short and comes
-            // right after a tiny gap, so it stays)
-            if (chopped && gap >= 2) || (gap >= 5 && seg >= 10 && segMax < peak * 0.3) || (seg >= 8 && segMax < peak * 0.08) {
-                end = min(count, gapStart + 2)
-                fadeMs = 40
+        let fadeMs: Int
+        if let speechEnd, speechEnd > 0.2, Int(speechEnd * 100) < count {
+            // we know where the last word ends: let its sound die away naturally (up to a quarter second), and stop at the
+            // first real quiet after it, so a breath or a half-started sound after it never gets in
+            var w = Int(speechEnd * 100)
+            let limit = min(count, w + 25)
+            while w < limit, rms[w] > peak * 0.035 { w += 1 }
+            end = min(count, w + 4)
+            fadeMs = 90
+        } else {
+            // no timings: only trailing quiet comes off, plus a breath that's clearly a breath
+            while end > 1, rms[end - 1] < peak * 0.02 { end -= 1 }
+            let quiet = peak * 0.06
+            let tail = rms[max(0, end - 2)..<end].max() ?? 0
+            let after: Float = end < count ? rms[end] : 0
+            let chopped = tail > peak * 0.12 && after < peak * 0.01
+            var i = end - 1
+            while i > 0, rms[i] < quiet { i -= 1 }
+            while i > 0, rms[i] >= quiet { i -= 1 }
+            let gapEnd = i + 1
+            var gapStart = i
+            while gapStart > 0, rms[gapStart - 1] < quiet { gapStart -= 1 }
+            let gap = gapEnd - gapStart, seg = end - gapEnd
+            let segMax = seg > 0 ? (rms[gapEnd..<end].max() ?? 0) : 0
+            // longer than the last bit of a word like "it" or "up" (those are short), and either cut off or breath-quiet
+            if gapStart > count / 3, seg >= 10, seg <= 40, (chopped && gap >= 3) || segMax < peak * 0.08 {
+                end = min(count, gapStart + 3)
             }
-        } else if chopped {
-            fadeMs = 120   // nothing to cut cleanly: at least don't stop dead
+            fadeMs = chopped ? 120 : 80
         }
 
         let keep = min(n, end * win)
         let fade = min(keep, Int(format.sampleRate) * fadeMs / 1000)
-        let pad = Int(format.sampleRate * 0.12)
+        let pad = Int(format.sampleRate * 0.15)
         guard let outBuf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(keep + pad)),
               let oc = outBuf.floatChannelData else { return nil }
         outBuf.frameLength = AVAudioFrameCount(keep + pad)

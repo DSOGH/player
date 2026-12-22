@@ -555,6 +555,11 @@ struct VoiceSettingsView: View {
                     } label: {
                         Label("Match the voice to a vibe", systemImage: "wand.and.stars")
                     }
+                    Button {
+                        withAnimation { dj.realDJ(settings) }
+                    } label: {
+                        Label("Sound like a real DJ", systemImage: "radio")
+                    }
                     if let c = elevenCredits {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -568,7 +573,7 @@ struct VoiceSettingsView: View {
                 } header: {
                     Text("Style")
                 } footer: {
-                    Text("For the most human sound use v3 (it can laugh and get excited) or Multilingual v2. Flash and Turbo are cheaper but flatter. If it sounds flat, turn Emotion up; if it sounds weird or shaky, turn it down. A DJ line is about 100–200 characters of credits.")
+                    Text("“Sound like a real DJ” sets the calm, natural radio sound: Multilingual v2 with moderate emotion. v3 is the most expressive but less predictable (odd endings now and then). Flash and Turbo are cheaper but flatter. If it sounds flat, turn Emotion up; if it rushes or wobbles, turn Emotion and Acting down. A DJ line is about 100–200 characters of credits.")
                 }
                 .task {
                     elevenVoices = await VoiceMaker.elevenVoices()

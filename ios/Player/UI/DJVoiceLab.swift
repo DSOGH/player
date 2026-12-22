@@ -159,7 +159,7 @@ struct DJTestPage: View {
     @EnvironmentObject var library: LibraryStore
     @ObservedObject private var status = VoiceStatus.shared
     @ObservedObject private var dj = DJProfile.shared
-    @State private var typed = "Yo, this next one is pretty lit. Lucid Dreams, by Juice WRLD. Let's ride."
+    @State private var typed = "Okay, switching it up a little. This next one is pretty lit. Here's Lucid Dreams, from Juice WRLD."
     @State private var name = ""
     @State private var ideas: [String] = []
     @State private var thinking = false
@@ -191,6 +191,13 @@ struct DJTestPage: View {
                 }
                                 testButton("Say the song that’s on", "music.note", detail: "\(sample.title) · \(sample.artist)") {
                     player.voice.say("This is \(sample.title), by \(sample.artist).", test: true)
+                }
+                if settings.voiceEngine == .elevenLabs {
+                    Button {
+                        dj.realDJ(settings)
+                    } label: {
+                        Label("Use the real DJ sound", systemImage: "radio")
+                    }
                 }
             } header: {
                 Text("Hear it")

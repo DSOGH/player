@@ -38,12 +38,13 @@ enum DJVibe: String, CaseIterable, Identifiable {
     /// what an ElevenLabs voice does with it: stability, style, speed
     var knobs: (Double, Double, Double) {
         switch self {
-        case .friend: return (0.35, 0.45, 1.0)
-        case .hype: return (0.22, 0.75, 1.08)
-        case .chill: return (0.5, 0.25, 0.95)
-        case .funny: return (0.3, 0.6, 1.03)
-        case .smooth: return (0.55, 0.35, 0.9)
-        case .radio: return (0.4, 0.5, 1.03)
+        // a lot of "acting" makes ElevenLabs rush and wobble at the ends of lines: kept moderate
+        case .friend: return (0.5, 0.2, 0.98)
+        case .hype: return (0.35, 0.45, 1.04)
+        case .chill: return (0.55, 0.12, 0.95)
+        case .funny: return (0.42, 0.35, 1.0)
+        case .smooth: return (0.6, 0.15, 0.93)
+        case .radio: return (0.5, 0.25, 1.0)
         }
     }
 }
@@ -129,7 +130,7 @@ final class DJProfile: ObservableObject {
             "dj.vibe": DJVibe.friend.rawValue, "dj.slang": DJSlang.some.rawValue, "dj.length": DJLength.auto.rawValue,
             "dj.hype": ["This next one is pretty lit", "Turn this one up"], "dj.hypeChance": 0.35,
             "dj.facts": true, "dj.mixTalk": true, "dj.timeTalk": true, "dj.useName": true, "dj.clean": true,
-            "dj.reactions": true, "dj.stats": true, "dj.statsChance": 0.3, "dj.stability": 0.35, "dj.style": 0.45, "dj.speed": 1.0,
+            "dj.reactions": false, "dj.stats": true, "dj.statsChance": 0.3, "dj.stability": 0.5, "dj.style": 0.2, "dj.speed": 0.98,
         ])
         djName = d.string(forKey: "dj.name") ?? ""
         nickname = d.string(forKey: "dj.nickname") ?? ""
@@ -150,6 +151,24 @@ final class DJProfile: ObservableObject {
         stability = d.double(forKey: "dj.stability")
         style = d.double(forKey: "dj.style")
         speed = d.double(forKey: "dj.speed")
+        // the first settings were too acted-out (they made lines rush and wobble at the end): move anyone still on them
+        if !d.bool(forKey: "dj.tuned2") {
+            d.set(true, forKey: "dj.tuned2")
+            if abs(style - 0.45) < 0.01 || style > 0.6 {
+                (stability, style, speed) = vibe.knobs
+                // (didSet doesn't run inside init)
+                d.set(stability, forKey: "dj.stability"); d.set(style, forKey: "dj.style"); d.set(speed, forKey: "dj.speed")
+            }
+        }
+    }
+
+    /// one tap: the settings that sound most like a real DJ
+    func realDJ(_ settings: Settings) {
+        settings.elevenModel = .multilingual
+        reactions = false
+        if vibe == .hype || vibe == .funny { vibe = .friend }
+        (stability, style, speed) = (0.5, 0.2, 0.98)
+        length = .auto
     }
 
     /// pick a vibe and set the voice to match it

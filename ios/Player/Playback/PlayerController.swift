@@ -1045,7 +1045,15 @@ final class PlayerController: ObservableObject {
     private func setDuck(_ talking: Bool) {
         voiceTalking = talking
         let target: Float = talking ? Float(settings.voiceDuck) : 1
-        duckGlide.run(from: engine.duck, to: target, duration: talking ? 0.4 : 0.9, set: { [weak self] v in self?.engine.duck = v })
+        if talking {
+            duckGlide.run(from: engine.duck, to: target, duration: 0.45, set: { [weak self] v in self?.engine.duck = v })
+        } else {
+            // like a real DJ: a beat after the last word, then the music swells back up slowly (not a sudden jump)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, !self.voiceTalking else { return }
+                self.duckGlide.run(from: self.engine.duck, to: 1, duration: 1.8, set: { [weak self] v in self?.engine.duck = v })
+            }
+        }
     }
 
     // MARK: - lock screen, headphones, interruptions

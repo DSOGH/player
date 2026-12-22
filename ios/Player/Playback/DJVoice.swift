@@ -550,11 +550,16 @@ enum DJWriter {
         Personality: \(dj.vibe.prompt)
         \(dj.slang.prompt) \(dj.clean ? "Keep it clean: no swearing." : "Light swearing is fine if it fits.")
         Length: \(rule).
-        How to sound human: contractions, natural rhythm, commas where you'd take a breath, sometimes a quick reaction \
-        like "Oh, this one." or "Okay, okay." Vary how you start; don't open with "Alright" or "Up next" every time.
-        Mention the song or the artist naturally, but never end the line on the song title or the artist's name: \
-        finish with a few words that close the thought, like "Let's ride." or "Turn it up." so your voice comes down \
-        at the end instead of sounding like there's more coming. End with a period or an exclamation mark.
+        Sound like a real DJ on a streaming app or the radio: relaxed, warm, conversational and unhurried, like you're \
+        talking to one person you know. Short, complete sentences with contractions. Commas where you'd breathe. \
+        Vary how you start; don't open with "Alright" or "Up next" every time.
+        Say the song and artist as a calm statement, like "Here's Lucid Dreams, from Juice WRLD." Ending on the song \
+        is fine. Don't tack a slogan or catchphrase on the end just to finish; the last sentence should simply feel \
+        complete, like you're handing the moment over to the music. End with a period (an exclamation mark only if \
+        you're genuinely excited).
+        The tone, as examples only (never copy them): "Okay, switching gears a little. You've had this one on a lot \
+        lately. Here's Lucid Dreams, from Juice WRLD." / "This next one's a late night favorite of yours. It's Snooze, \
+        by SZA." / "Still riding that wave. Let's keep it going with some Travis Scott."
         \(dj.facts ? "You may add one small true detail (the era, the album, the vibe) only if you're certain it's accurate; never make up facts, chart positions or quotes." : "Don't add facts about the song or the artist.")
         No emojis, hashtags, stage directions, sound effects, quotation marks or parentheses.
         """
@@ -663,7 +668,7 @@ enum DJWriter {
                     .replacingOccurrences(of: "{n}! ", with: "").replacingOccurrences(of: "{n}", with: "")
             }
             parts.append(DJLines.fill(hello, v))
-            if let stat { parts.append(stat) } else { parts.append(close) }
+            if let stat { parts.append(stat) } else if Fresh.maybe(0.4) { parts.append(close) }
             return tidy(parts)
         }
         if length == .quick {
@@ -671,7 +676,7 @@ enum DJWriter {
             if let hype { parts.insert(hype.hasSuffix(".") || hype.hasSuffix("!") ? hype : hype + ".", at: 0) }
             else if let stat { parts.append(stat) }
             else if !dj.slang.bits.isEmpty, Fresh.maybe(0.4) { parts.append(Fresh.pick(dj.slang.bits, "slang")) }
-            if stat == nil || hype != nil { parts.append(close) }
+            if stat == nil || hype != nil, Fresh.maybe(dj.vibe == .hype ? 0.5 : 0.25) { parts.append(close) }
             return tidy(parts)
         }
         if Fresh.maybe(0.35) { parts.append(pick(DJLines.reactions, "react")) }
@@ -696,8 +701,8 @@ enum DJWriter {
         if let stat { chosen.append(stat) }
         for e in extras.shuffled() where chosen.count < max(howMany, stat == nil ? 0 : 1) && !chosen.contains(e) { chosen.append(e) }
         parts += chosen
-        // a stat already ends with its own sign-off ("let's keep it up")
-        if stat == nil || chosen.last != stat { parts.append(close) }
+        // a sign-off only now and then (a real DJ doesn't end every line with a catchphrase); a stat brings its own
+        if stat == nil || chosen.last != stat, Fresh.maybe(dj.vibe == .hype ? 0.6 : 0.3) { parts.append(close) }
         return tidy(parts)
     }
 
@@ -739,7 +744,7 @@ enum VoiceMaker {
         default: voice = s.cloudVoice
         }
         let extra = engine == .elevenLabs ? "|\(s.elevenModel.rawValue)|\(dj.stability)|\(dj.style)|\(dj.speed)" : ""
-        let tag = SHA256.hash(data: Data("\(engine.rawValue)|\(voice)\(extra)|\(text)|trim2".utf8)).map { String(format: "%02x", $0) }.joined()
+        let tag = SHA256.hash(data: Data("\(engine.rawValue)|\(voice)\(extra)|\(text)|trim3".utf8)).map { String(format: "%02x", $0) }.joined()
         let ext = engine == .openRouter ? "wav" : "mp3"
         let url = dir.appendingPathComponent("\(tag).\(ext)")
         let cleaned = dir.appendingPathComponent("\(tag).caf")
@@ -747,12 +752,14 @@ enum VoiceMaker {
         if FileManager.default.fileExists(atPath: url.path) { return url }
         let data: Data?
         var exact = true
+        var speechEnd: Double?
         switch engine {
         case .openAI: data = await openAI(text, voice: voice, key: key)
         case .elevenLabs:
             let r = await eleven(text, voice: voice, key: key)
             data = r?.data
             exact = r?.exact ?? true
+            speechEnd = r?.end
         case .openRouter: data = await openRouter(text, voice: voice, key: key)
         case .system: data = nil
         }
@@ -763,7 +770,7 @@ enum VoiceMaker {
         try? data.write(to: rawFile, options: .atomic)
         // no gasp of breath chopped off at the end, and a soft finish
         let out = exact ? cleaned : tmp.appendingPathComponent("\(tag).caf")
-        if let done = VoiceTrim.clean(rawFile, to: out) {
+        if let done = VoiceTrim.clean(rawFile, to: out, speechEnd: speechEnd) {
             try? FileManager.default.removeItem(at: rawFile)
             if exact { prune() }
             return done
@@ -841,6 +848,8 @@ enum VoiceMaker {
         var status: Int
         var code: String
         var message: String
+        /// where the last word ends, in seconds (from ElevenLabs' timing of each letter)
+        var speechEnd: Double?
     }
 
     private static func send(_ r: URLRequest) async -> Reply {
@@ -868,7 +877,26 @@ enum VoiceMaker {
     /// The line in your ElevenLabs voice. If your plan can't use that voice (Voice Library voices need a paid plan
     /// to be used from apps) or that model, it falls back to what it can, and says why in Settings.
     /// `exact` is false when a stand-in voice read it.
-    static func eleven(_ text: String, voice: String, key: String) async -> (data: Data, exact: Bool)? {
+    /// the audio and where its last letter ends, out of a /with-timestamps answer
+    private static func timed(_ json: Data) -> (Data, Double?)? {
+        guard let j = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+              let b64 = j["audio_base64"] as? String, let audio = Data(base64Encoded: b64), audio.count > 1000 else { return nil }
+        var end: Double?
+        if let a = (j["alignment"] as? [String: Any]) ?? (j["normalized_alignment"] as? [String: Any]),
+           let chars = a["characters"] as? [String], let ends = a["character_end_times_seconds"] as? [Double], chars.count == ends.count {
+            // the last real letter, not a full stop or a [tag]'s bracket
+            var inTag = false
+            for i in chars.indices.reversed() {
+                let c = chars[i]
+                if c == "]" { inTag = true; continue }
+                if c == "[" { inTag = false; continue }
+                if !inTag, c.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) { end = ends[i]; break }
+            }
+        }
+        return (audio, end)
+    }
+
+    static func eleven(_ text: String, voice: String, key: String) async -> (data: Data, exact: Bool, end: Double?)? {
         let chosen = voice.isEmpty ? defaultElevenVoice : voiceId(from: voice)
         let s = Settings.shared
         let model = s.elevenModel
@@ -888,24 +916,42 @@ enum VoiceMaker {
             var body: [String: Any] = ["text": said, "model_id": model.rawValue, "voice_settings": vs]
             // keeps the accent English on the models that can be told (short lines can drift otherwise)
             if model == .flash || model == .turbo { body["language_code"] = "en" }
-            var r = await send(post("https://api.elevenlabs.io/v1/text-to-speech/\(id)?output_format=mp3_44100_128",
-                                    headers: ["xi-api-key": key], body: body, timeout: model == .v3 ? 25 : 15))
+            let timeout: TimeInterval = model == .v3 ? 25 : 15
+            // with the timing of every letter, so the end can be cut cleanly right after the last word
+            let timedURL = "https://api.elevenlabs.io/v1/text-to-speech/\(id)/with-timestamps?output_format=mp3_44100_128"
+            let plainURL = "https://api.elevenlabs.io/v1/text-to-speech/\(id)?output_format=mp3_44100_128"
+            var r = await send(post(timedURL, headers: ["xi-api-key": key], body: body, timeout: timeout))
             if r.status == 429 && r.code != "quota_exceeded" {
                 // busy (the free plan allows few at once): one more go in a moment
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
-                r = await send(post("https://api.elevenlabs.io/v1/text-to-speech/\(id)?output_format=mp3_44100_128",
-                                    headers: ["xi-api-key": key], body: body, timeout: model == .v3 ? 25 : 15))
+                r = await send(post(timedURL, headers: ["xi-api-key": key], body: body, timeout: timeout))
+            }
+            if let d = r.data {
+                if let t = timed(d) {
+                    r.data = t.0
+                    r.speechEnd = t.1
+                    return r
+                }
+                r = Reply(data: nil, status: 0, code: "", message: "")
+            }
+            // no timings for this one (or an odd answer): the plain way
+            let lower = (r.code + " " + r.message).lowercased()
+            if r.status == 401 || r.status == 429 || lower.contains("quota") || lower.contains("credits") { return r }
+            r = await send(post(plainURL, headers: ["xi-api-key": key], body: body, timeout: timeout))
+            if r.status == 429 && r.code != "quota_exceeded" {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                r = await send(post(plainURL, headers: ["xi-api-key": key], body: body, timeout: timeout))
             }
             return r
         }
-        func done(_ d: Data, _ id: String, _ m: ElevenModel, problem: String?) async -> (data: Data, exact: Bool) {
+        func done(_ r: Reply, _ id: String, _ m: ElevenModel, problem: String?) async -> (data: Data, exact: Bool, end: Double?) {
             lastVoiceLabel = "ElevenLabs · \(voiceName(id))"
             await MainActor.run { VoiceStatus.shared.report(problem) }
-            return (d, id == chosen)
+            return (r.data ?? Data(), id == chosen, r.speechEnd)
         }
 
         let first = await ask(model, chosen)
-        if let d = first.data { return await done(d, chosen, model, problem: nil) }
+        if first.data != nil { return await done(first, chosen, model, problem: nil) }
         let lower = (first.code + " " + first.message).lowercased()
 
         // problems no other voice or model will fix
@@ -930,8 +976,8 @@ enum VoiceMaker {
             || lower.contains("upgrade") || lower.contains("subscription") || lower.contains("free users")
         if !voiceProblem, model != .multilingual {
             let r = await ask(.multilingual, chosen)
-            if let d = r.data {
-                return await done(d, chosen, .multilingual, problem: "Your plan can't use \(model.title) with this voice, so Multilingual is reading instead.")
+            if r.data != nil {
+                return await done(r, chosen, .multilingual, problem: "Your plan can't use \(model.title) with this voice, so Multilingual is reading instead.")
             }
         }
         if chosen != defaultElevenVoice {
@@ -945,9 +991,9 @@ enum VoiceMaker {
                 why = "ElevenLabs wouldn't use \(name): \(first.message)"
             }
             let r = await ask(model, defaultElevenVoice)
-            if let d = r.data { return await done(d, defaultElevenVoice, model, problem: why + " Brian is filling in.") }
+            if r.data != nil { return await done(r, defaultElevenVoice, model, problem: why + " Brian is filling in.") }
             let r2 = model == .multilingual ? r : await ask(.multilingual, defaultElevenVoice)
-            if let d = r2.data { return await done(d, defaultElevenVoice, .multilingual, problem: why + " Brian is filling in.") }
+            if r2.data != nil { return await done(r2, defaultElevenVoice, .multilingual, problem: why + " Brian is filling in.") }
             await MainActor.run { VoiceStatus.shared.report(why) }
             return nil
         }
