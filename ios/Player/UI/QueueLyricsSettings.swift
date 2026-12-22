@@ -375,9 +375,32 @@ struct PronunciationsPage: View {
     }
 }
 
+/// a labelled slider with words at each end
+struct VoiceSlider: View {
+    let title: String
+    let left: String
+    let right: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+            Slider(value: $value, in: range)
+            HStack {
+                Text(left)
+                Spacer()
+                Text(right)
+            }
+            .font(.caption2).foregroundStyle(Theme.text3)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
 struct VoiceSettingsView: View {
     /// redraws when the accent color moves (RGB / Album colors)
     @ObservedObject private var accentLive = AccentLive.shared
+    @ObservedObject private var dj = DJProfile.shared
     @EnvironmentObject var settings: Settings
     @EnvironmentObject var player: PlayerController
     @State private var keys: [String: String] = [:]
@@ -406,6 +429,17 @@ struct VoiceSettingsView: View {
                 .labelsHidden()
             } footer: {
                 Text(engineNote)
+            }
+
+            Section {
+                NavigationLink { DJPersonalityPage() } label: {
+                    LabeledContent("Personality", value: dj.djName.isEmpty ? dj.vibe.title : "\(dj.djName) · \(dj.vibe.title)")
+                }
+                NavigationLink { DJTestPage() } label: {
+                    Label("Test the DJ", systemImage: "waveform.badge.mic")
+                }
+            } footer: {
+                Text("Name your DJ, pick how it talks, add your own hype lines, then try it out.")
             }
 
             switch settings.voiceEngine {
@@ -502,12 +536,24 @@ struct VoiceSettingsView: View {
                     Text("Pick one, then “Hear it” below (each listen uses a few credits). The voices listed here work on every plan. Voices you add from the ElevenLabs Voice Library (marked with a type, like “professional”) only work from apps on a paid plan; on the free plan Brian fills in.")
                 }
                 Section {
-                    Picker("Delivery", selection: $settings.voiceDelivery) {
-                        ForEach(VoiceDelivery.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
                     Picker("Model", selection: $settings.elevenModel) {
                         ForEach(ElevenModel.allCases) { Text($0.title).tag($0) }
+                    }
+                    if settings.elevenModel == .v3 {
+                        Toggle("Reactions (laughs, excitement)", isOn: $dj.reactions)
+                    }
+                    VoiceSlider(title: "Emotion", left: "Steady", right: "Lots of feeling",
+                                value: Binding(get: { 1 - dj.stability }, set: { dj.stability = 1 - $0 }), range: 0...1)
+                    if settings.elevenModel != .v3 {
+                        VoiceSlider(title: "Acting", left: "Plain", right: "Acted out", value: $dj.style, range: 0...1)
+                    }
+                    VoiceSlider(title: "Speed", left: "Slower", right: "Faster", value: $dj.speed, range: 0.8...1.15)
+                    Menu {
+                        ForEach(DJVibe.allCases) { v in
+                            Button(v.title) { dj.apply(v) }
+                        }
+                    } label: {
+                        Label("Match the voice to a vibe", systemImage: "wand.and.stars")
                     }
                     if let c = elevenCredits {
                         VStack(alignment: .leading, spacing: 6) {
@@ -522,7 +568,7 @@ struct VoiceSettingsView: View {
                 } header: {
                     Text("Style")
                 } footer: {
-                    Text("On the free plan, Flash costs half as many credits per line, so the DJ talks twice as long. A DJ line is about 100–200 characters. v3 is the most expressive; if your plan can’t use it, Multilingual is used instead.")
+                    Text("For the most human sound use v3 (it can laugh and get excited) or Multilingual v2. Flash and Turbo are cheaper but flatter. If it sounds flat, turn Emotion up; if it sounds weird or shaky, turn it down. A DJ line is about 100–200 characters of credits.")
                 }
                 .task {
                     elevenVoices = await VoiceMaker.elevenVoices()

@@ -15,7 +15,7 @@ enum Pronounce {
     static let builtIn: [String: String] = [
         // hip-hop
         "Juice WRLD": "Juice World", "WRLD": "World",
-        "Lil Yachty": "Lil Yah-tee", "Yachty": "Yah-tee",
+        "Lil Yachty": "Lil Yotty", "Yachty": "Yotty",
         "Lil Uzi Vert": "Lil Oozy Vert", "Uzi": "Oozy",
         "Lil Tecca": "Lil Tekka", "Lil Nas X": "Lil Nahz Ex",
         "A$AP": "A-sap", "ASAP Rocky": "A-sap Rocky", "ASAP Ferg": "A-sap Ferg", "ASAP Mob": "A-sap Mob",
@@ -27,7 +27,7 @@ enum Pronounce {
         "NBA YoungBoy": "N B A YoungBoy", "YoungBoy": "Young Boy", "Playboi Carti": "Playboy Carti",
         "Yeat": "Yeet", "Trippie Redd": "Trippie Red", "DaBaby": "Da Baby", "Pi'erre Bourne": "Pee-air Born",
         "Lucki": "Lucky", "J. Cole": "J Cole", "MF DOOM": "M F Doom", "Megan Thee Stallion": "Megan the Stallion",
-        "Quavo": "Kwah-vo", "Roddy Ricch": "Roddy Rich", "Tyga": "Tiger", "Swae Lee": "Sway Lee",
+        "Quavo": "Kwahvo", "Roddy Ricch": "Roddy Rich", "Tyga": "Tiger", "Swae Lee": "Sway Lee",
         "Saint JHN": "Saint John", "iann dior": "Ian Dior", "Kid LAROI": "Kid La Roy", "The Kid LAROI": "The Kid La Roy",
         "G-Eazy": "G Easy", "SoFaygo": "So Fay Go", "Doechii": "Doe-chee", "GloRilla": "Glow-rilla",
         "Ye": "Yay", "KAYTRANADA": "Kay-tra-nada", "Kaytranada": "Kay-tra-nada",
@@ -83,6 +83,29 @@ enum Pronounce {
         return s
     }
 
+    /// simple other ways to write a name, to try by ear
+    static func guesses(_ name: String) -> [String] {
+        var out: [String] = []
+        let words = name.split(separator: " ").map(String.init)
+        let digits = ["0": "zero", "1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six", "7": "seven", "8": "eight", "9": "nine"]
+        // ALL CAPS as a word, and spelled out
+        let titled = words.map { (w: String) -> String in
+            w.count > 1 && w == w.uppercased() ? String(w.prefix(1)) + w.dropFirst().lowercased() : w
+        }.joined(separator: " ")
+        out.append(titled)
+        let spelled = words.map { w -> String in
+            w.count <= 5 && w == w.uppercased() && w.rangeOfCharacter(from: .letters) != nil ? w.map(String.init).joined(separator: " ") : w
+        }.joined(separator: " ")
+        out.append(spelled)
+        // numbers in a word said as numbers
+        var spoken = name
+        for (k, v) in digits { spoken = spoken.replacingOccurrences(of: k, with: " \(v) ") }
+        out.append(spoken.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces))
+        // stylized letters back to normal
+        out.append(name.replacingOccurrences(of: "$", with: "s").replacingOccurrences(of: "!", with: "i").replacingOccurrences(of: "0", with: "o"))
+        return out.filter { $0 != name }
+    }
+
     private static func sub(_ s: String, _ pattern: String, _ with: String, _ opts: NSRegularExpression.Options = []) -> String {
         guard let re = try? NSRegularExpression(pattern: pattern, options: opts) else { return s }
         return re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: with)
@@ -97,7 +120,7 @@ enum Pronounce {
         s = sub(s, "(?<=\\p{L})\\$(?=\\p{L}|\\b)", "s")   // stylized $ in a word
         s = sub(s, "\\$(?=\\p{L})", "S")
         s = sub(s, "(?<=\\p{L})!(?=\\p{L})", "i")          // stylized ! in a word
-        s = sub(s, "[†✝♡♥❤︎★☆✰※~^_|<>{}\\[\\]#*]", " ")      // decoration
+        s = sub(s, "[†✝♡♥❤︎★☆✰※~^_|<>{}#*]", " ")      // decoration
         // ALL-CAPS names: a word if it has vowels ("BROCKHAMPTON" → "Brockhampton"), spelled out if not ("WSTRN" → "W S T R N")
         if let re = try? NSRegularExpression(pattern: "\\b[A-Z]{3,}\\b") {
             let ns = s as NSString

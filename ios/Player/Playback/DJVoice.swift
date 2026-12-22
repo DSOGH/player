@@ -12,6 +12,10 @@ final class VoiceStatus: ObservableObject {
     /// what read the last line, e.g. "ElevenLabs · Brian" or "iPhone voice"
     @Published var lastSpoke: String?
     @Published var busy = false
+    /// the last line as written, what the voice was given, and how long the voice took to make it
+    @Published var lastWritten: String?
+    @Published var lastSent: String?
+    @Published var lastSeconds: Double?
     private var toasted: Set<String> = []
 
     func report(_ problem: String?) {
@@ -122,6 +126,8 @@ final class DJVoice: NSObject {
         var text: String?
         var file: URL?
         var done = false
+        /// how long the line took to write and record
+        var seconds: Double?
         var task: Task<Void, Never>?
         init(trackId: String, fallback: String) {
             self.trackId = trackId
@@ -135,6 +141,8 @@ final class DJVoice: NSObject {
         var plan: MixPlan?
         var analysis: Analysis?
         var intro: Bool
+        /// work one of your hype lines in (a test in Settings)
+        var hype: Bool = false
     }
 
     /// the chosen iPhone voice, kept from when the app was open
@@ -220,22 +228,45 @@ final class DJVoice: NSObject {
         guard welcome || willTalk(after: count, mode: mode) else { return }
         welcomeOnMix = false
         let p = prepared[t.id] ?? start(Context(prev: prev, track: t, plan: plan, analysis: analysis, intro: welcome), mode: mode)
-        speak(p, waitUpTo: welcome ? 6 : 3)
+        speak(p, waitUpTo: welcome ? 7 : (settings.voiceEngine == .system ? 3 : 5))
         // old ones are no use any more
         prepared = prepared.filter { $0.key == t.id }
     }
 
     /// Say one short line now, in the chosen voice (what a Siri request found, the song that's on)
-    func say(_ text: String) {
+    /// `raw`: say it exactly as typed, without the name fixes (for trying spellings)
+    func say(_ text: String, waitUpTo: Double = 5, raw: Bool = false, test: Bool = false) {
+        if test { stop() }
         let p = Prepared(trackId: "say-\(UUID().uuidString)", fallback: text)
         p.text = text
         let engine = settings.voiceEngine
+        let t0 = Date()
+        if test { VoiceStatus.shared.busy = true }
         p.task = Task {
-            if engine != .system { p.file = await VoiceMaker.audio(for: text, engine: engine) }
+            if engine != .system { p.file = await VoiceMaker.audio(for: text, engine: engine, raw: raw) }
+            p.seconds = Date().timeIntervalSince(t0)
             p.done = true
         }
         if engine == .system { p.done = true }
-        speak(p, waitUpTo: 5)
+        speak(p, waitUpTo: test ? 25 : waitUpTo, preview: test, raw: raw)
+    }
+
+    /// Settings › Test the DJ: a line between two songs, as you'd hear it in a mix
+    func testTransition(from prev: Track?, to next: Track, hype: Bool = false) {
+        stop()
+        prepared[next.id] = nil
+        let p = start(Context(prev: prev, track: next, plan: nil, analysis: nil, intro: false, hype: hype), mode: settings.voice == .off ? .chatty : settings.voice)
+        VoiceStatus.shared.busy = true
+        speak(p, waitUpTo: 25, preview: true)
+    }
+
+    /// Settings › Test the DJ: the hello at the start of a session
+    func testIntro(_ t: Track) {
+        stop()
+        prepared[t.id] = nil
+        let p = start(Context(prev: nil, track: t, plan: nil, analysis: nil, intro: true), mode: settings.voice == .off ? .chatty : settings.voice)
+        VoiceStatus.shared.busy = true
+        speak(p, waitUpTo: 25, preview: true)
     }
 
     /// Hear the voice now (Settings)
@@ -252,20 +283,31 @@ final class DJVoice: NSObject {
 
     @discardableResult
     private func start(_ c: Context, mode: VoiceMode) -> Prepared {
-        let short = mode == .short
-        let name = listenerName
-        let p = Prepared(trackId: c.track.id, fallback: DJWriter.template(c, short: short, listener: name))
+        let dj = DJProfile.shared
+        let length: DJLength = dj.length == .auto ? (mode == .short ? .quick : .normal) : dj.length
+        let name = dj.name(listener: listenerName)
+        var c = c
+        let yours = dj.hypePhrases.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let hype = c.hype ? (yours.randomElement() ?? "This one's lit") : dj.maybeHype()
+        if hype != nil { c.hype = true }
+        let p = Prepared(trackId: c.track.id, fallback: DJWriter.template(c, length: length, listener: name, hype: hype))
         prepared[c.track.id] = p
         let engine = settings.voiceEngine
         let wantsAI = settings.aiWriter && Keychain.get("openrouter") != nil
         let recentLines = recent
         let model = settings.writerModel
+        let tags = engine == .elevenLabs && settings.elevenModel == .v3 && dj.reactions
+        let t0 = Date()
+        let ctx = c
         p.task = Task {
             var text: String?
-            if wantsAI { text = await DJWriter.write(c, short: short, recent: recentLines, listener: name, model: model) }
+            if wantsAI {
+                text = await DJWriter.write(ctx, length: length, recent: recentLines, listener: name, model: model, hype: hype, tags: tags)
+            }
             let line = text ?? p.fallback
             p.text = line
             if engine != .system, !Task.isCancelled { p.file = await VoiceMaker.audio(for: line, engine: engine) }
+            p.seconds = Date().timeIntervalSince(t0)
             p.done = true
         }
         return p
@@ -273,7 +315,7 @@ final class DJVoice: NSObject {
 
     // MARK: - speaking
 
-    private func speak(_ p: Prepared, waitUpTo seconds: Double, preview: Bool = false) {
+    private func speak(_ p: Prepared, waitUpTo seconds: Double, preview: Bool = false, raw: Bool = false) {
         Task {
             // wait for the line (and its voice) to be ready, but not forever: a late line is worse than a plain one
             let deadline = Date().addingTimeInterval(seconds)
@@ -284,12 +326,17 @@ final class DJVoice: NSObject {
             status.busy = false
             let engine = settings.voiceEngine
             let text = p.text ?? p.fallback
-            remember(text)
+            remember(VoiceText.display(text))
+            status.lastWritten = VoiceText.display(text)
+            let tags = engine == .elevenLabs && settings.elevenModel == .v3
+            status.lastSent = raw ? VoiceText.finish(VoiceText.display(text)) : VoiceText.forVoice(text, keepTags: tags)
+            status.lastSeconds = p.done ? p.seconds : nil
             if p.text == text, let f = p.file, play(f) {
                 status.lastSpoke = VoiceMaker.lastVoiceLabel ?? engine.title
                 return
             }
-            sayWithSystemVoice(text)
+            sayWithSystemVoice(text, raw: raw)
+            if engine == .system || p.file == nil { status.lastSent = raw ? VoiceText.finish(VoiceText.display(text)) : VoiceText.forVoice(text, keepTags: false) }
             guard engine != .system else {
                 status.lastSpoke = "iPhone voice"
                 return
@@ -327,8 +374,8 @@ final class DJVoice: NSObject {
         return true
     }
 
-    private func sayWithSystemVoice(_ line: String) {
-        let text = Pronounce.spoken(line)
+    private func sayWithSystemVoice(_ line: String, raw: Bool = false) {
+        let text = raw ? VoiceText.finish(VoiceText.display(line)) : VoiceText.forVoice(line, keepTags: false)
         // sentence by sentence, with small pauses: sounds far less robotic than one long utterance
         let parts = text.split(whereSeparator: { ".!?".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let v = systemVoice
@@ -430,7 +477,7 @@ enum DJWriter {
         }
     }
 
-    private static func describe(_ c: Context) -> String {
+    private static func describe(_ c: Context, dj: DJProfile) -> String {
         let t = c.track
         var s = "Next song: \"\(t.title)\" by \(t.artist)"
         if !t.album.isEmpty, t.album != t.title { s += ", from the album \"\(t.album)\"" }
@@ -438,39 +485,65 @@ enum DJWriter {
         if !t.genre.isEmpty { s += ". Genre: \(t.genre)" }
         s += "."
         if let p = c.prev { s += " The song before it: \"\(p.title)\" by \(p.artist)." }
-        if let plan = c.plan {
+        if dj.mixTalk, let plan = c.plan {
             s += " The mix between them: \(plan.title)."
             if let a = plan.bpmA, let b = plan.bpmB {
                 if b > a * 1.06 { s += " The tempo goes up." } else if b < a * 0.94 { s += " The tempo comes down." }
             }
         }
-        s += " It's \(timeOfDay()) for the listener."
+        if dj.timeTalk { s += " It's \(timeOfDay()) for the listener." }
         return s
     }
 
     typealias Context = DJVoice.Context
 
+    private static func lengthRule(_ l: DJLength) -> (String, Int) {
+        switch l {
+        case .quick: return ("one short sentence, under 12 words", 50)
+        case .long: return ("two or three sentences, under 50 words", 150)
+        default: return ("one or two short sentences, under 30 words", 100)
+        }
+    }
+
     /// An AI writes the line (OpenRouter). nil if it couldn't, in time.
-    static func write(_ c: Context, short: Bool, recent: [String], listener: String?, model: String) async -> String? {
+    static func write(_ c: Context, length: DJLength, recent: [String], listener: String?, model: String,
+                      hype: String?, tags: Bool) async -> String? {
         guard let key = Keychain.get("openrouter") else { return nil }
+        let dj = DJProfile.shared
+        let (rule, maxTokens) = lengthRule(length)
+        let me = dj.djName.trimmingCharacters(in: .whitespaces)
         var system = """
-        You are the DJ inside a music app, like Spotify's AI DJ: a real-sounding radio host talking to one person \
-        between songs. Write exactly what you say over the first seconds of the next song.
-        Rules: \(short ? "one short sentence, under 14 words" : "one or two short sentences, under 30 words"). \
-        Casual, warm, confident, like you're actually in the room — use contractions and natural rhythm. \
-        Mention the artist or the song naturally. You may add one small true detail (the era, the album, the vibe) \
-        only if you're certain it's accurate; never make up facts, chart positions or quotes. \
-        No emojis, hashtags, stage directions, sound effects or quotation marks. Don't say "Alright" or "Up next" at \
-        the start every time. Plain spoken English only.
+        You are \(me.isEmpty ? "the DJ" : me), the DJ inside a music app, talking to one listener between songs. \
+        Write exactly what you say out loud over the first seconds of the next song. A voice will read it, so write it \
+        the way a real person talks, not the way people write.
+        Personality: \(dj.vibe.prompt)
+        \(dj.slang.prompt) \(dj.clean ? "Keep it clean: no swearing." : "Light swearing is fine if it fits.")
+        Length: \(rule).
+        How to sound human: contractions, natural rhythm, commas where you'd take a breath, sometimes a quick reaction \
+        like "Oh, this one." or "Okay, okay." Vary how you start; don't open with "Alright" or "Up next" every time.
+        Mention the song or the artist naturally, but never end the line on the song title or the artist's name: \
+        finish with a few words that close the thought, like "Let's ride." or "Turn it up." so your voice comes down \
+        at the end instead of sounding like there's more coming. End with a period or an exclamation mark.
+        \(dj.facts ? "You may add one small true detail (the era, the album, the vibe) only if you're certain it's accurate; never make up facts, chart positions or quotes." : "Don't add facts about the song or the artist.")
+        No emojis, hashtags, stage directions, sound effects, quotation marks or parentheses.
         """
-        if let listener, !listener.isEmpty, c.intro { system += " The listener's name is \(listener); you can greet them by it." }
+        if tags {
+            system += "\nThe voice can act out reactions: you may add one (at most two) audio tags in square brackets right before the words they affect, where a real person would react, chosen from [excited], [laughs], [chuckles], [sighs], [whispers], [happy], [curious]. Don't overdo it."
+        }
+        if !me.isEmpty { system += "\nYour name is \(me); you can say it now and then, especially when saying hi." }
+        if let listener, !listener.isEmpty {
+            system += c.intro ? "\nThe listener's name is \(listener); greet them by it." : "\nThe listener's name is \(listener); use it only once in a while."
+        }
+        if let hype { system += "\nWork this phrase in, in your own words if you like, and tie it to this song: \"\(hype)\"." }
+        let extra = dj.extra.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !extra.isEmpty { system += "\nThe listener asked for this, follow it: \(extra)" }
         if !recent.isEmpty { system += "\nThings you've said recently (don't repeat their wording): " + recent.suffix(5).joined(separator: " | ") }
-        let user = (c.intro ? "This is the first song of the session — say hi and kick it off. " : "") + describe(c)
+        let user = (c.intro ? "This is the first song of the session: say hi and kick it off. " : "") + describe(c, dj: dj)
         let body: [String: Any] = [
             "model": model.isEmpty ? "openai/gpt-4o-mini" : model,
             "messages": [["role": "system", "content": system], ["role": "user", "content": user]],
-            "max_tokens": 90,
-            "temperature": 0.9,
+            "max_tokens": maxTokens,
+            "temperature": 0.95,
         ]
         var r = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/chat/completions")!, timeoutInterval: 12)
         r.httpMethod = "POST"
@@ -488,34 +561,89 @@ enum DJWriter {
         line = line.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”'"))
         line = line.replacingOccurrences(of: "\\*[^*]*\\*", with: "", options: .regularExpression) // *stage directions*
         line = line.replacingOccurrences(of: "\\([^)]*\\)", with: "", options: .regularExpression)
+        line = line.replacingOccurrences(of: "[\"“”]", with: "", options: .regularExpression)
+        if !tags { line = line.replacingOccurrences(of: VoiceText.tagPattern, with: "", options: .regularExpression) }
         line = line.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
-        guard line.count >= 4, line.count <= 260 else { return nil }
-        return line
+        guard line.count >= 4, line.count <= 400 else { return nil }
+        return VoiceText.finish(line)
     }
 
-    /// Hand-written lines, for when there's no AI (still written to be said out loud).
-    static func template(_ c: Context, short: Bool, listener: String?) -> String {
+    /// AI ideas for spelling a name so a voice says it right ("Lil Yachty" → "Lil Yotty")
+    static func respell(_ name: String, model: String) async -> [String] {
+        guard let key = Keychain.get("openrouter") else { return [] }
+        let system = """
+        You help a text-to-speech voice pronounce music artist names and song titles correctly. Given a name, reply \
+        with 4 different respellings using ordinary English letters (no IPA, no explanations) that a voice will read \
+        the way fans actually say it. Keep real words that are already said normally. One per line, nothing else.
+        """
+        let body: [String: Any] = [
+            "model": model.isEmpty ? "openai/gpt-4o-mini" : model,
+            "messages": [["role": "system", "content": system], ["role": "user", "content": name]],
+            "max_tokens": 80, "temperature": 0.4,
+        ]
+        var r = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/chat/completions")!, timeoutInterval: 15)
+        r.httpMethod = "POST"
+        r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        r.setValue(referer, forHTTPHeaderField: "HTTP-Referer")
+        r.setValue("Player", forHTTPHeaderField: "X-Title")
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let res = try? await URLSession.shared.data(for: r),
+              (res.1 as? HTTPURLResponse)?.statusCode == 200,
+              let j = try? JSONSerialization.jsonObject(with: res.0) as? [String: Any],
+              let msg = ((j["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any])?["content"] as? String
+        else { return [] }
+        return msg.split(whereSeparator: \.isNewline)
+            .map { $0.replacingOccurrences(of: "^[\\s\\d.)\\-•*]+", with: "", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet(charactersIn: " \"“”'")) }
+            .filter { !$0.isEmpty && $0.count < 60 }
+    }
+
+    /// Hand-written lines, for when there's no AI (still written to be said out loud, and to end on a falling note).
+    static func template(_ c: Context, length: DJLength, listener: String?, hype: String?) -> String {
+        let dj = DJProfile.shared
         let t = c.track
         let a = t.artist, s = t.title
+        let me = dj.djName.trimmingCharacters(in: .whitespaces)
+        let closers: [String]
+        switch dj.vibe {
+        case .hype: closers = ["Let's go!", "Turn it up!", "Get loud!", "Here we go!"]
+        case .chill, .smooth: closers = ["Just vibe with it.", "Enjoy this one.", "Let it ride.", "Sit back for this one."]
+        case .funny: closers = ["You're welcome.", "Try not to dance. You will.", "Thank me later.", "Here it is."]
+        case .radio: closers = ["Here it is.", "Enjoy.", "Let's get into it.", "Stay with me."]
+        case .friend: closers = ["Let's ride.", "Here we go.", "Run it.", "Turn it up a little."]
+        }
+        let close = closers.randomElement()!
+        let bit = dj.slang.bits.randomElement()
+
         if c.intro {
             let hi = listener.map { "Hey \($0)" } ?? "Hey"
+            let im = me.isEmpty ? "it's your DJ" : "it's \(me)"
+            let tod = timeOfDay()
             return [
-                "\(hi), it's your DJ. I've got the music from here — starting with \(a).",
-                "\(hi). Good \(timeOfDay() == "late night" ? "to have you up late" : timeOfDay()). Let's ease in with \(s), by \(a).",
-                "Welcome back. Get comfortable — here's \(a).",
-                "\(hi), I'm on the decks tonight. First up, \(s).",
+                "\(hi), \(im). I've got the music from here, starting with \(a). \(close)",
+                "\(hi). Good \(tod == "late night" ? "to have you up late" : tod). We're starting with \(s), by \(a). \(close)",
+                "Welcome back. \(me.isEmpty ? "" : "\(me) here. ")Get comfortable, we're kicking off with \(a). \(close)",
+                "\(hi), \(im), on the decks for you. First up, \(s). \(close)",
             ].randomElement()!
         }
-        if short {
-            return ["\(s), \(a).", "This is \(a).", "Here's \(s).", "\(a) — keeping it moving."].randomElement()!
+        if let hype {
+            let h = hype.hasSuffix(".") || hype.hasSuffix("!") ? hype : hype + "."
+            return ["\(h) \(s), by \(a). \(close)", "Okay, \(h.prefix(1).lowercased() + h.dropFirst()) It's \(s). \(close)",
+                    "\(a), \(s). \(h) \(close)"].randomElement()!
+        }
+        if length == .quick {
+            return ["\(s), \(a). \(close)", "This is \(a). \(bit ?? close)", "Here's \(s). \(close)",
+                    "\(a), keeping it moving. \(close)"].randomElement()!
         }
         var parts: [String] = []
         if let p = c.prev, p.artist != a, Bool.random() {
-            parts.append(["That was \(p.artist).", "\(p.title), from \(p.artist), right there.", "Coming out of \(p.artist)…"].randomElement()!)
+            parts.append(["That was \(p.artist).", "\(p.title), from \(p.artist), right there.", "Coming out of \(p.artist), okay."].randomElement()!)
         }
-        parts.append(["And now, \(a), with \(s).", "Here's \(s), by \(a).", "Let's go over to \(a).", "This one's \(s)."].randomElement()!)
-        if let plan = c.plan {
-            if let fit = plan.keyFit, fit >= 0.99, Bool.random() {
+        parts.append(["And now, \(a), with \(s).", "Here's \(s), by \(a).", "Let's go over to \(a).", "This one's \(s), by \(a)."].randomElement()!)
+        if let bit, Bool.random() { parts.append(bit) }
+        if dj.mixTalk, let plan = c.plan, length == .long || Bool.random() {
+            if let fit = plan.keyFit, fit >= 0.99 {
                 parts.append("Same key, so that one just slides right in.")
             } else if let x = plan.bpmA, let y = plan.bpmB, y > x * 1.06 {
                 parts.append("Picking the pace up a little.")
@@ -523,7 +651,8 @@ enum DJWriter {
                 parts.append("Taking it down a notch.")
             }
         }
-        if t.year > 0, t.year < 2008, Int.random(in: 0..<4) == 0 { parts.append("A little throwback, from \(t.year).") }
+        if dj.facts, t.year > 0, t.year < 2008, Int.random(in: 0..<4) == 0 { parts.append("A little throwback, from \(t.year).") }
+        parts.append(close)
         return parts.joined(separator: " ")
     }
 }
@@ -538,17 +667,19 @@ enum VoiceMaker {
     }()
 
     /// a sound file of the line in the chosen voice (cached), or nil (then the iPhone voice reads it)
-    static func audio(for line: String, engine: VoiceEngine) async -> URL? {
+    static func audio(for line: String, engine: VoiceEngine, raw: Bool = false) async -> URL? {
         guard let keyName = engine.keyName, let key = Keychain.get(keyName) else { return nil }
-        // names said the way they sound ("Juice WRLD" → "Juice World")
-        let text = Pronounce.spoken(line)
         let s = Settings.shared
+        let dj = DJProfile.shared
+        // names said the way they sound ("Juice WRLD" → "Juice World"), reactions only for v3, an ending that lands
+        let keepTags = engine == .elevenLabs && s.elevenModel == .v3
+        let text = raw ? VoiceText.finish(VoiceText.display(line)) : VoiceText.forVoice(line, keepTags: keepTags)
         let voice: String
         switch engine {
         case .elevenLabs: voice = s.elevenVoiceId
         default: voice = s.cloudVoice
         }
-        let extra = engine == .elevenLabs ? "|\(s.elevenModel.rawValue)|\(s.voiceDelivery.rawValue)" : ""
+        let extra = engine == .elevenLabs ? "|\(s.elevenModel.rawValue)|\(dj.stability)|\(dj.style)|\(dj.speed)" : ""
         let tag = SHA256.hash(data: Data("\(engine.rawValue)|\(voice)\(extra)|\(text)".utf8)).map { String(format: "%02x", $0) }.joined()
         let ext = engine == .openRouter ? "wav" : "mp3"
         let url = dir.appendingPathComponent("\(tag).\(ext)")
@@ -670,7 +801,8 @@ enum VoiceMaker {
         let chosen = voice.isEmpty ? defaultElevenVoice : voiceId(from: voice)
         let s = Settings.shared
         let model = s.elevenModel
-        let (stability, style, speed) = s.voiceDelivery.knobs
+        let dj = DJProfile.shared
+        let stability = min(1, max(0, dj.stability)), style = min(1, max(0, dj.style)), speed = min(1.2, max(0.7, dj.speed))
         func ask(_ model: ElevenModel, _ id: String) async -> Reply {
             var vs: [String: Any] = ["similarity_boost": 0.8, "use_speaker_boost": true, "speed": speed]
             if model == .v3 {
@@ -680,15 +812,18 @@ enum VoiceMaker {
                 vs["stability"] = stability
                 vs["style"] = style
             }
+            // [reactions] are only for v3: any other model would read them out
+            let said = model == .v3 ? text : VoiceText.finish(VoiceText.display(text))
+            var body: [String: Any] = ["text": said, "model_id": model.rawValue, "voice_settings": vs]
+            // keeps the accent English on the models that can be told (short lines can drift otherwise)
+            if model == .flash || model == .turbo { body["language_code"] = "en" }
             var r = await send(post("https://api.elevenlabs.io/v1/text-to-speech/\(id)?output_format=mp3_44100_128",
-                                    headers: ["xi-api-key": key],
-                                    body: ["text": text, "model_id": model.rawValue, "voice_settings": vs], timeout: 15))
+                                    headers: ["xi-api-key": key], body: body, timeout: model == .v3 ? 25 : 15))
             if r.status == 429 && r.code != "quota_exceeded" {
                 // busy (the free plan allows few at once): one more go in a moment
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 r = await send(post("https://api.elevenlabs.io/v1/text-to-speech/\(id)?output_format=mp3_44100_128",
-                                    headers: ["xi-api-key": key],
-                                    body: ["text": text, "model_id": model.rawValue, "voice_settings": vs], timeout: 15))
+                                    headers: ["xi-api-key": key], body: body, timeout: model == .v3 ? 25 : 15))
             }
             return r
         }
