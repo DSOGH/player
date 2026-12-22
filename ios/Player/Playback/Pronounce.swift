@@ -46,7 +46,8 @@ enum Pronounce {
     ]
 
     /// short all-caps words that are said as words, not spelled out
-    private static let saidAsWords: Set<String> = ["DJ", "OK", "TV", "USA", "UK", "LA", "NYC", "ATL", "BTS", "TLC", "YG", "DMX", "EP", "LP", "AM", "PM"]
+    private static let saidAsWords: Set<String> = ["DJ", "OK", "TV", "USA", "UK", "LA", "NYC", "ATL", "BTS", "TLC", "YG", "DMX", "EP", "LP", "AM", "PM",
+                                                     "NBA", "NFL", "EDM", "AKA", "OG", "UFO", "OMG", "ABC", "AJR", "UGK", "OVO", "TDE", "MAAD", "EOD", "IDK", "BIA"]
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var cached: (key: [String: String], rules: [(NSRegularExpression, String)])?
@@ -131,7 +132,7 @@ enum Pronounce {
                 if saidAsWords.contains(w) {
                     out += w
                 } else if w.rangeOfCharacter(from: CharacterSet(charactersIn: "AEIOUY")) != nil {
-                    out += w.count <= 4 ? w : String(w.prefix(1)) + w.dropFirst().lowercased()
+                    out += String(w.prefix(1)) + w.dropFirst().lowercased()
                 } else {
                     out += w.map(String.init).joined(separator: " ")
                 }

@@ -680,9 +680,11 @@ enum VoiceMaker {
         default: voice = s.cloudVoice
         }
         let extra = engine == .elevenLabs ? "|\(s.elevenModel.rawValue)|\(dj.stability)|\(dj.style)|\(dj.speed)" : ""
-        let tag = SHA256.hash(data: Data("\(engine.rawValue)|\(voice)\(extra)|\(text)".utf8)).map { String(format: "%02x", $0) }.joined()
+        let tag = SHA256.hash(data: Data("\(engine.rawValue)|\(voice)\(extra)|\(text)|trim2".utf8)).map { String(format: "%02x", $0) }.joined()
         let ext = engine == .openRouter ? "wav" : "mp3"
         let url = dir.appendingPathComponent("\(tag).\(ext)")
+        let cleaned = dir.appendingPathComponent("\(tag).caf")
+        if FileManager.default.fileExists(atPath: cleaned.path) { return cleaned }
         if FileManager.default.fileExists(atPath: url.path) { return url }
         let data: Data?
         var exact = true
@@ -697,10 +699,20 @@ enum VoiceMaker {
         }
         guard let data, data.count > 1000 else { return nil }
         // a stand-in voice isn't kept under your voice's name, so it's made again in the right one later
-        let out = exact ? url : FileManager.default.temporaryDirectory.appendingPathComponent("\(tag).\(ext)")
-        try? data.write(to: out, options: .atomic)
-        if exact { prune() }
-        return out
+        let tmp = FileManager.default.temporaryDirectory
+        let rawFile = tmp.appendingPathComponent("\(tag).\(ext)")
+        try? data.write(to: rawFile, options: .atomic)
+        // no gasp of breath chopped off at the end, and a soft finish
+        let out = exact ? cleaned : tmp.appendingPathComponent("\(tag).caf")
+        if let done = VoiceTrim.clean(rawFile, to: out) {
+            try? FileManager.default.removeItem(at: rawFile)
+            if exact { prune() }
+            return done
+        }
+        guard exact else { return rawFile }
+        try? FileManager.default.moveItem(at: rawFile, to: url)
+        prune()
+        return FileManager.default.fileExists(atPath: url.path) ? url : rawFile
     }
 
     private static let direction = """
