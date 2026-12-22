@@ -98,8 +98,17 @@ struct DJPersonalityPage: View {
                 Toggle("Song facts", isOn: $dj.facts)
                 Toggle("Talks about the mix (tempo, key)", isOn: $dj.mixTalk)
                 Toggle("Knows the time of day", isOn: $dj.timeTalk)
+                Toggle("Your listening stats", isOn: $dj.stats)
+                if dj.stats {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Stats \(dj.statsChance < 0.2 ? "once in a while" : dj.statsChance < 0.45 ? "every few songs" : "a lot")")
+                        Slider(value: $dj.statsChance, in: 0.05...0.8)
+                    }
+                }
             } header: {
                 Text("What it talks about")
+            } footer: {
+                Text("Stats are things like “You’ve played Juice WRLD for about 6 hours in the last 3 days, let’s keep it up”, your play count for a song, streaks, your top artists this month and time listened today.")
             }
 
             Section {
@@ -174,7 +183,13 @@ struct DJTestPage: View {
                 testButton("With one of your hype lines", "flame.fill", detail: dj.hypePhrases.first ?? "Add some under Personality") {
                     player.voice.testTransition(from: player.current, to: nextSample, hype: true)
                 }
-                testButton("Say the song that’s on", "music.note", detail: "\(sample.title) · \(sample.artist)") {
+                testButton("With one of your stats", "chart.bar.fill", detail: "Hours, play counts, streaks") {
+                    player.voice.testTransition(from: player.current, to: nextSample, stat: true)
+                }
+                testButton("Five in a row", "repeat", detail: "Hear how different each line is") {
+                    fiveInARow()
+                }
+                                testButton("Say the song that’s on", "music.note", detail: "\(sample.title) · \(sample.artist)") {
                     player.voice.say("This is \(sample.title), by \(sample.artist).", test: true)
                 }
             } header: {
@@ -321,6 +336,22 @@ struct DJTestPage: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(.caption).foregroundStyle(Theme.text2)
             Text(text).font(.callout).textSelection(.enabled)
+        }
+    }
+
+    /// five transition lines one after another, to hear the variety
+    private func fiveInARow() {
+        let picks = (0..<5).map { _ in library.tracks.randomElement() ?? Self.fallback }
+        Task {
+            var prev = player.current
+            for t in picks {
+                player.voice.testTransition(from: prev, to: t, stat: Bool.random())
+                prev = t
+                // wait for this one to be made and said
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                while status.busy || player.voice.isTalking { try? await Task.sleep(nanoseconds: 300_000_000) }
+                try? await Task.sleep(nanoseconds: 600_000_000)
+            }
         }
     }
 

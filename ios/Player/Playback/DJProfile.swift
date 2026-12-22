@@ -111,6 +111,9 @@ final class DJProfile: ObservableObject {
     @Published var clean: Bool { didSet { d.set(clean, forKey: "dj.clean") } }
     /// anything else, in your own words ("call me bro", "roast my music taste")
     @Published var extra: String { didSet { d.set(extra, forKey: "dj.extra") } }
+    /// mention your listening stats now and then
+    @Published var stats: Bool { didSet { d.set(stats, forKey: "dj.stats") } }
+    @Published var statsChance: Double { didSet { d.set(statsChance, forKey: "dj.statsChance") } }
     /// ElevenLabs v3: laughs, excitement and other reactions in the voice
     @Published var reactions: Bool { didSet { d.set(reactions, forKey: "dj.reactions") } }
 
@@ -126,7 +129,7 @@ final class DJProfile: ObservableObject {
             "dj.vibe": DJVibe.friend.rawValue, "dj.slang": DJSlang.some.rawValue, "dj.length": DJLength.auto.rawValue,
             "dj.hype": ["This next one is pretty lit", "Turn this one up"], "dj.hypeChance": 0.35,
             "dj.facts": true, "dj.mixTalk": true, "dj.timeTalk": true, "dj.useName": true, "dj.clean": true,
-            "dj.reactions": true, "dj.stability": 0.35, "dj.style": 0.45, "dj.speed": 1.0,
+            "dj.reactions": true, "dj.stats": true, "dj.statsChance": 0.3, "dj.stability": 0.35, "dj.style": 0.45, "dj.speed": 1.0,
         ])
         djName = d.string(forKey: "dj.name") ?? ""
         nickname = d.string(forKey: "dj.nickname") ?? ""
@@ -142,6 +145,8 @@ final class DJProfile: ObservableObject {
         clean = d.bool(forKey: "dj.clean")
         extra = d.string(forKey: "dj.extra") ?? ""
         reactions = d.bool(forKey: "dj.reactions")
+        stats = d.bool(forKey: "dj.stats")
+        statsChance = d.double(forKey: "dj.statsChance")
         stability = d.double(forKey: "dj.stability")
         style = d.double(forKey: "dj.style")
         speed = d.double(forKey: "dj.speed")

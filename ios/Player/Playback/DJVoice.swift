@@ -143,6 +143,8 @@ final class DJVoice: NSObject {
         var intro: Bool
         /// work one of your hype lines in (a test in Settings)
         var hype: Bool = false
+        /// mention one of your listening stats (a test in Settings)
+        var stat: Bool = false
     }
 
     /// the chosen iPhone voice, kept from when the app was open
@@ -150,6 +152,7 @@ final class DJVoice: NSObject {
 
     override init() {
         super.init()
+        recent = UserDefaults.standard.stringArray(forKey: "dj.recentLines") ?? []
         synth.delegate = self
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.holdVoice() }
@@ -252,10 +255,10 @@ final class DJVoice: NSObject {
     }
 
     /// Settings › Test the DJ: a line between two songs, as you'd hear it in a mix
-    func testTransition(from prev: Track?, to next: Track, hype: Bool = false) {
+    func testTransition(from prev: Track?, to next: Track, hype: Bool = false, stat: Bool = false) {
         stop()
         prepared[next.id] = nil
-        let p = start(Context(prev: prev, track: next, plan: nil, analysis: nil, intro: false, hype: hype), mode: settings.voice == .off ? .chatty : settings.voice)
+        let p = start(Context(prev: prev, track: next, plan: nil, analysis: nil, intro: false, hype: hype, stat: stat), mode: settings.voice == .off ? .chatty : settings.voice)
         VoiceStatus.shared.busy = true
         speak(p, waitUpTo: 25, preview: true)
     }
@@ -290,7 +293,15 @@ final class DJVoice: NSObject {
         let yours = dj.hypePhrases.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         let hype = c.hype ? (yours.randomElement() ?? "This one's lit") : dj.maybeHype()
         if hype != nil { c.hype = true }
-        let p = Prepared(trackId: c.track.id, fallback: DJWriter.template(c, length: length, listener: name, hype: hype))
+        // one of your listening stats, now and then ("you've played Juice WRLD for 6 hours in the last 3 days")
+        var fact: DJStats.Fact?
+        if dj.stats || c.stat, hype == nil || c.stat, c.stat || Fresh.maybe(dj.statsChance) {
+            let all = DJStats.facts(for: c.track, library: AppModel.shared.library)
+            // the most interesting ones come first: lean towards them, but mix it up
+            fact = all.isEmpty ? nil : all[Int.random(in: 0..<min(all.count, 3))]
+        }
+        let p = Prepared(trackId: c.track.id, fallback: DJWriter.template(c, length: length, listener: name, hype: hype, stat: fact?.line))
+        let statNote = fact?.note
         prepared[c.track.id] = p
         let engine = settings.voiceEngine
         let wantsAI = settings.aiWriter && Keychain.get("openrouter") != nil
@@ -302,7 +313,7 @@ final class DJVoice: NSObject {
         p.task = Task {
             var text: String?
             if wantsAI {
-                text = await DJWriter.write(ctx, length: length, recent: recentLines, listener: name, model: model, hype: hype, tags: tags)
+                text = await DJWriter.write(ctx, length: length, recent: recentLines, listener: name, model: model, hype: hype, tags: tags, stat: statNote)
             }
             let line = text ?? p.fallback
             p.text = line
@@ -359,7 +370,9 @@ final class DJVoice: NSObject {
 
     private func remember(_ text: String) {
         recent.append(text)
-        if recent.count > 8 { recent.removeFirst() }
+        if recent.count > 15 { recent.removeFirst(recent.count - 15) }
+        // kept between visits, so tomorrow's lines don't sound like today's
+        UserDefaults.standard.set(recent, forKey: "dj.recentLines")
     }
 
     private func play(_ url: URL) -> Bool {
@@ -506,8 +519,26 @@ enum DJWriter {
     }
 
     /// An AI writes the line (OpenRouter). nil if it couldn't, in time.
+    /// a different way into the line each time, so it never settles into one pattern
+    private static let angles = [
+        "React to the song like you're genuinely excited it came on.",
+        "Say something about the vibe or the feeling of this song.",
+        "Keep it really short and punchy this time.",
+        "Talk to the listener directly, like a friend in the car with them.",
+        "Connect it to the song that just played.",
+        "Hype the artist up a little.",
+        "Mention the time of day or what the listener might be doing right now.",
+        "Ask the listener a quick rhetorical question, then answer it yourself.",
+        "Say it like you're letting them in on a secret.",
+        "Be a little playful or funny.",
+        "Tell them why this song is a good pick right now.",
+        "Start mid-thought, like you were already talking.",
+        "Give a tiny bit of the song's background, only if you're sure it's true.",
+        "Say just the song and artist in a fresh way, plus a quick reaction.",
+    ]
+
     static func write(_ c: Context, length: DJLength, recent: [String], listener: String?, model: String,
-                      hype: String?, tags: Bool) async -> String? {
+                      hype: String?, tags: Bool, stat: String? = nil) async -> String? {
         guard let key = Keychain.get("openrouter") else { return nil }
         let dj = DJProfile.shared
         let (rule, maxTokens) = lengthRule(length)
@@ -535,15 +566,23 @@ enum DJWriter {
             system += c.intro ? "\nThe listener's name is \(listener); greet them by it." : "\nThe listener's name is \(listener); use it only once in a while."
         }
         if let hype { system += "\nWork this phrase in, in your own words if you like, and tie it to this song: \"\(hype)\"." }
+        if let stat {
+            system += "\nA true stat about the listener's listening: \(stat). Mention it naturally, round numbers like a person would, and react to it (like: let's keep it up)."
+        }
+        if hype == nil, stat == nil { system += "\nThis time: \(Fresh.pick(angles, "angle"))" }
         let extra = dj.extra.trimmingCharacters(in: .whitespacesAndNewlines)
         if !extra.isEmpty { system += "\nThe listener asked for this, follow it: \(extra)" }
-        if !recent.isEmpty { system += "\nThings you've said recently (don't repeat their wording): " + recent.suffix(5).joined(separator: " | ") }
+        if !recent.isEmpty {
+            system += "\nThings you've said recently. Don't repeat their wording, their openings or their closing phrases: " + recent.suffix(10).joined(separator: " | ")
+        }
         let user = (c.intro ? "This is the first song of the session: say hi and kick it off. " : "") + describe(c, dj: dj)
         let body: [String: Any] = [
             "model": model.isEmpty ? "openai/gpt-4o-mini" : model,
             "messages": [["role": "system", "content": system], ["role": "user", "content": user]],
             "max_tokens": maxTokens,
-            "temperature": 0.95,
+            "temperature": 1.0,
+            "frequency_penalty": 0.6,
+            "presence_penalty": 0.5,
         ]
         var r = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/chat/completions")!, timeoutInterval: 12)
         r.httpMethod = "POST"
@@ -599,61 +638,81 @@ enum DJWriter {
             .filter { !$0.isEmpty && $0.count < 60 }
     }
 
-    /// Hand-written lines, for when there's no AI (still written to be said out loud, and to end on a falling note).
-    static func template(_ c: Context, length: DJLength, listener: String?, hype: String?) -> String {
+    /// Hand-written lines, for when there's no AI: picked so they don't repeat, and ending on a falling note.
+    static func template(_ c: Context, length: DJLength, listener: String?, hype: String?, stat: String? = nil) -> String {
         let dj = DJProfile.shared
         let t = c.track
-        let a = t.artist, s = t.title
         let me = dj.djName.trimmingCharacters(in: .whitespaces)
-        let closers: [String]
-        switch dj.vibe {
-        case .hype: closers = ["Let's go!", "Turn it up!", "Get loud!", "Here we go!"]
-        case .chill, .smooth: closers = ["Just vibe with it.", "Enjoy this one.", "Let it ride.", "Sit back for this one."]
-        case .funny: closers = ["You're welcome.", "Try not to dance. You will.", "Thank me later.", "Here it is."]
-        case .radio: closers = ["Here it is.", "Enjoy.", "Let's get into it.", "Stay with me."]
-        case .friend: closers = ["Let's ride.", "Here we go.", "Run it.", "Turn it up a little."]
+        let name = listener?.trimmingCharacters(in: .whitespaces) ?? ""
+        let tod = timeOfDay()
+        var v = ["s": t.title, "a": t.artist, "al": t.album, "y": t.year > 0 ? "\(t.year)" : "", "tod": tod,
+                 "me": me.isEmpty ? "your DJ" : me, "n": name]
+        if let p = c.prev { v["p"] = p.artist; v["pt"] = p.title }
+        func pick(_ list: [String], _ key: String) -> String {
+            // lines that need a name only when there is one
+            let usable = name.isEmpty ? list.filter { !$0.contains("{n}") } : list
+            return DJLines.fill(Fresh.pick(usable.isEmpty ? list : usable, key), v)
         }
-        let close = closers.randomElement()!
-        let bit = dj.slang.bits.randomElement()
+        let close = pick(DJLines.closers(dj.vibe), "close-\(dj.vibe.rawValue)")
+        var parts: [String] = []
 
         if c.intro {
-            let hi = listener.map { "Hey \($0)" } ?? "Hey"
-            let im = me.isEmpty ? "it's your DJ" : "it's \(me)"
-            let tod = timeOfDay()
-            return [
-                "\(hi), \(im). I've got the music from here, starting with \(a). \(close)",
-                "\(hi). Good \(tod == "late night" ? "to have you up late" : tod). We're starting with \(s), by \(a). \(close)",
-                "Welcome back. \(me.isEmpty ? "" : "\(me) here. ")Get comfortable, we're kicking off with \(a). \(close)",
-                "\(hi), \(im), on the decks for you. First up, \(s). \(close)",
-            ].randomElement()!
-        }
-        if let hype {
-            let h = hype.hasSuffix(".") || hype.hasSuffix("!") ? hype : hype + "."
-            return ["\(h) \(s), by \(a). \(close)", "Okay, \(h.prefix(1).lowercased() + h.dropFirst()) It's \(s). \(close)",
-                    "\(a), \(s). \(h) \(close)"].randomElement()!
+            var hello = Fresh.pick(DJLines.hello, "hello")
+            if name.isEmpty {
+                hello = hello.replacingOccurrences(of: " {n}", with: "").replacingOccurrences(of: "{n}, ", with: "")
+                    .replacingOccurrences(of: "{n}! ", with: "").replacingOccurrences(of: "{n}", with: "")
+            }
+            parts.append(DJLines.fill(hello, v))
+            if let stat { parts.append(stat) }
+            parts.append(close)
+            return tidy(parts)
         }
         if length == .quick {
-            return ["\(s), \(a). \(close)", "This is \(a). \(bit ?? close)", "Here's \(s). \(close)",
-                    "\(a), keeping it moving. \(close)"].randomElement()!
+            parts.append(pick(DJLines.quick, "quick"))
+            if let hype { parts.insert(hype.hasSuffix(".") || hype.hasSuffix("!") ? hype : hype + ".", at: 0) }
+            else if let stat { parts.append(stat) }
+            else if !dj.slang.bits.isEmpty, Fresh.maybe(0.4) { parts.append(Fresh.pick(dj.slang.bits, "slang")) }
+            if stat == nil || hype != nil { parts.append(close) }
+            return tidy(parts)
         }
-        var parts: [String] = []
-        if let p = c.prev, p.artist != a, Bool.random() {
-            parts.append(["That was \(p.artist).", "\(p.title), from \(p.artist), right there.", "Coming out of \(p.artist), okay."].randomElement()!)
+        if Fresh.maybe(0.35) { parts.append(pick(DJLines.reactions, "react")) }
+        if c.prev != nil, c.prev?.artist != t.artist, Fresh.maybe(0.4) { parts.append(pick(DJLines.after, "after")) }
+        if let hype { parts.append(hype.hasSuffix(".") || hype.hasSuffix("!") ? hype : hype + ".") }
+        parts.append(pick(DJLines.song, "song"))
+        // one or two extras, never the same kind twice in a row
+        var extras: [String] = []
+        if let stat { extras.append(stat) }
+        if !dj.slang.bits.isEmpty { extras.append(Fresh.pick(dj.slang.bits, "slang")) }
+        if dj.timeTalk { extras.append(pick(DJLines.timeOfDay[tod] ?? [], "tod-\(tod)")) }
+        if !name.isEmpty, dj.useName { extras.append(pick(DJLines.callout, "callout")) }
+        if dj.facts, !t.album.isEmpty, t.album != t.title { extras.append(pick(DJLines.album, "album")) }
+        if dj.facts, t.year > 0, t.year < Calendar.current.component(.year, from: Date()) - 8 { extras.append(pick(DJLines.throwback, "throwback")) }
+        if dj.mixTalk, let plan = c.plan {
+            if let fit = plan.keyFit, fit >= 0.99 { extras.append(Fresh.pick(DJLines.mixKey, "key")) }
+            else if let x = plan.bpmA, let y = plan.bpmB, y > x * 1.06 { extras.append(Fresh.pick(DJLines.mixUp, "up")) }
+            else if let x = plan.bpmA, let y = plan.bpmB, y < x * 0.94 { extras.append(Fresh.pick(DJLines.mixDown, "down")) }
         }
-        parts.append(["And now, \(a), with \(s).", "Here's \(s), by \(a).", "Let's go over to \(a).", "This one's \(s), by \(a)."].randomElement()!)
-        if let bit, Bool.random() { parts.append(bit) }
-        if dj.mixTalk, let plan = c.plan, length == .long || Bool.random() {
-            if let fit = plan.keyFit, fit >= 0.99 {
-                parts.append("Same key, so that one just slides right in.")
-            } else if let x = plan.bpmA, let y = plan.bpmB, y > x * 1.06 {
-                parts.append("Picking the pace up a little.")
-            } else if let x = plan.bpmA, let y = plan.bpmB, y < x * 0.94 {
-                parts.append("Taking it down a notch.")
-            }
-        }
-        if dj.facts, t.year > 0, t.year < 2008, Int.random(in: 0..<4) == 0 { parts.append("A little throwback, from \(t.year).") }
+        let howMany = length == .long ? 2 : (Fresh.maybe(0.6) ? 1 : 0)
+        var chosen: [String] = []
+        if let stat { chosen.append(stat) }
+        for e in extras.shuffled() where chosen.count < max(howMany, stat == nil ? 0 : 1) && !chosen.contains(e) { chosen.append(e) }
+        parts += chosen
         parts.append(close)
-        return parts.joined(separator: " ")
+        return tidy(parts)
+    }
+
+    /// joins the parts and starts each sentence with a capital
+    private static func tidy(_ parts: [String]) -> String {
+        var s = parts.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: " ")
+        s = s.replacingOccurrences(of: "\\s+([,.!?])", with: "$1", options: .regularExpression)
+        s = s.replacingOccurrences(of: ",([.!?])", with: "$1", options: .regularExpression)
+        s = s.replacingOccurrences(of: "\\s{2,}", with: " ", options: .regularExpression)
+        var out = "", up = true
+        for ch in s {
+            if up, ch.isLetter { out += ch.uppercased(); up = false } else { out.append(ch) }
+            if ".!?".contains(ch) { up = true }
+        }
+        return out.trimmingCharacters(in: .whitespaces)
     }
 }
 
