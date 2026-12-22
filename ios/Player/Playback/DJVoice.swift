@@ -663,8 +663,7 @@ enum DJWriter {
                     .replacingOccurrences(of: "{n}! ", with: "").replacingOccurrences(of: "{n}", with: "")
             }
             parts.append(DJLines.fill(hello, v))
-            if let stat { parts.append(stat) }
-            parts.append(close)
+            if let stat { parts.append(stat) } else { parts.append(close) }
             return tidy(parts)
         }
         if length == .quick {
@@ -697,7 +696,8 @@ enum DJWriter {
         if let stat { chosen.append(stat) }
         for e in extras.shuffled() where chosen.count < max(howMany, stat == nil ? 0 : 1) && !chosen.contains(e) { chosen.append(e) }
         parts += chosen
-        parts.append(close)
+        // a stat already ends with its own sign-off ("let's keep it up")
+        if stat == nil || chosen.last != stat { parts.append(close) }
         return tidy(parts)
     }
 
