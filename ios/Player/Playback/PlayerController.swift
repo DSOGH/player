@@ -108,6 +108,10 @@ final class PlayerController: ObservableObject {
     private var lastTimeline: Double = 0
     private var lastSave: Double = 0
     private var playedSeconds: Double = 0
+    /// the song the listening time is being counted for, and how much of it is saved already
+    private var listenId: String?
+    private var savedListen: Double = 0
+    private var lastListenTick: CFTimeInterval = 0
     private var scrobbled = false
     private var previousTrack: Track?
     private var interrupted = false
@@ -332,7 +336,7 @@ final class PlayerController: ObservableObject {
         position = pos
         analysisNow = nil
         scrobbled = false
-        playedSeconds = 0
+        endListen()
         updateNowPlaying()
         if autoplay, mixCount == 0 { voice.prepareIntro(t, mode: settings.voice) }
         Task {
@@ -363,7 +367,7 @@ final class PlayerController: ObservableObject {
                     engine.volume = 1
                     d.play()
                     isPlaying = true
-                    library.addHistory(t); AppModel.shared.profiles.friends.shareNowPlaying(t); songStarted()
+                    library.addHistory(t); listenId = t.id; AppModel.shared.profiles.friends.shareNowPlaying(t); songStarted()
                     if mixCount == 0 { voice.intro(t, mode: settings.voice) }
                 }
                 updateNowPlaying()
@@ -545,7 +549,15 @@ final class PlayerController: ObservableObject {
             lastPrepKick = CACurrentMediaTime()
             prepareNext()
         }
-        if isPlaying { playedSeconds += 0.1 }
+        // real time since the last tick (the timer can run late when the phone is locked)
+        let nowT = CACurrentMediaTime()
+        let step = lastListenTick > 0 ? min(1.0, max(0, nowT - lastListenTick)) : 0.1
+        lastListenTick = nowT
+        if isPlaying {
+            playedSeconds += step
+            // saved as it goes, so a listen still counts if the app is closed mid-song
+            if playedSeconds - savedListen >= 20 { saveListen() }
+        }
 
         if mixNowWaiting, CACurrentMediaTime() - mixNowAskedAt > 25 {
             // the next song never got ready: just go
@@ -667,6 +679,20 @@ final class PlayerController: ObservableObject {
     private var cleanupTask: Task<Void, Never>?
 
     /// a new song is playing: every song (or every 2, per Settings › Storage) delete the ones already played
+    /// the real listening time of the song that was on goes on its play, then the count starts over
+    private func endListen() {
+        saveListen()
+        playedSeconds = 0
+        savedListen = 0
+        listenId = nil
+    }
+
+    private func saveListen() {
+        guard let id = listenId, playedSeconds >= 1 else { return }
+        savedListen = playedSeconds
+        library.setListened(id, seconds: playedSeconds)
+    }
+
     private func songStarted() {
         let every = settings.songCleanup.every
         guard every > 0 else { return }
@@ -713,8 +739,8 @@ final class PlayerController: ObservableObject {
         plans = []
         preparedFor = nil
         scrobbled = false
-        playedSeconds = 0
-        if let t = current { library.addHistory(t); AppModel.shared.profiles.friends.shareNowPlaying(t); songStarted() }
+        endListen()
+        if let t = current { library.addHistory(t); listenId = t.id; AppModel.shared.profiles.friends.shareNowPlaying(t); songStarted() }
         updateNowPlaying()
         saveQueue()
         if sleepAfterSong {
@@ -812,10 +838,10 @@ final class PlayerController: ObservableObject {
             preparedFor = nil
             plans = []
             scrobbled = false
-            playedSeconds = 0
+            endListen()
             mixCount += 1
             if let t = current {
-                library.addHistory(t); AppModel.shared.profiles.friends.shareNowPlaying(t); songStarted()
+                library.addHistory(t); listenId = t.id; AppModel.shared.profiles.friends.shareNowPlaying(t); songStarted()
                 voice.afterMix(from: previousTrack, to: t, plan: nil, analysis: deck.analysis, mode: settings.voice)
             }
             updateNowPlaying()

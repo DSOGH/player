@@ -470,10 +470,13 @@ final class ProfileStore: ObservableObject {
         f.dateFormat = "yyyy-MM"
         var ids: [String: String] = [:]
         var months: [String: [[Any]]] = [:]
-        for p in library.user.plays where p.t >= since {
+        let mine = library.user.plays
+        let listened = library.listenedSeconds(mine)
+        for (i, p) in mine.enumerated() where p.t >= since {
             let w = ids[p.k] ?? Codec.webTrackId(server: library.serverId, key: p.k)
             ids[p.k] = w
-            let secs = library.trackById[p.k].map { Int($0.duration.rounded()) } ?? 180
+            // the seconds really listened (not the song's length)
+            let secs = Int(listened[i].rounded())
             months[f.string(from: Date(timeIntervalSince1970: p.t)), default: []].append([w, Int(p.t), secs])
         }
         by[Device.id] = ["name": Device.name, "at": Date().timeIntervalSince1970 * 1000, "plays": months] as JSONDict
@@ -494,7 +497,8 @@ final class ProfileStore: ObservableObject {
                 for e in (arr as? [Any]) ?? [] {
                     guard let row = e as? [Any], row.count >= 2, let w = row[0] as? String, let k = library.webIdToKey[w],
                           let t = (row[1] as? NSNumber)?.doubleValue else { continue }
-                    out.append(Play(k: k, t: t))
+                    let secs = row.count >= 3 ? (row[2] as? NSNumber)?.doubleValue : nil
+                    out.append(Play(k: k, t: t, s: secs))
                 }
             }
         }

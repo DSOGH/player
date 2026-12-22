@@ -92,10 +92,12 @@ struct ProfileData: Codable {
     }
 }
 
-/// one song started: its Plex rating key and when (seconds since 1970)
+/// one song started: its Plex rating key, when (seconds since 1970), and how long it was really listened to
+/// (seconds of actual playing: pauses and the rest of a skipped song don't count; nil on listens saved before this)
 struct Play: Codable, Hashable {
     var k: String
     var t: Double
+    var s: Double?
 }
 
 // MARK: - friends

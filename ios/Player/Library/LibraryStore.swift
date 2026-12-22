@@ -250,6 +250,42 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    /// how long the latest play of a song was really listened to (measured by the player while it plays)
+    func setListened(_ id: String, seconds: Double) {
+        let now = Date().timeIntervalSince1970
+        guard let i = user.plays.lastIndex(where: { $0.k == id }), user.plays[i].t >= now - seconds - 900,
+              abs((user.plays[i].s ?? -1) - seconds) >= 1 else { return }
+        updateUser(sync: false) { u in
+            if i < u.plays.count, u.plays[i].k == id { u.plays[i].s = (seconds * 10).rounded() / 10 }
+        }
+    }
+
+    /// every listen, oldest first
+    var playsInOrder: [Play] { allPlays.sorted { $0.t < $1.t } }
+
+    /// How long each listen (oldest first) really lasted: what the player measured; for older listens saved before
+    /// that, up to when the next song started, and never more than the song itself.
+    func listenedSeconds(_ ordered: [Play]) -> [Double] {
+        var out = [Double](repeating: 0, count: ordered.count)
+        for i in ordered.indices {
+            let p = ordered[i]
+            let dur = trackById[p.k]?.duration ?? 180
+            if let s = p.s {
+                out[i] = dur > 0 ? min(s, dur + 10) : s
+                continue
+            }
+            var est = dur
+            if i + 1 < ordered.count { est = min(est, max(0, ordered[i + 1].t - p.t)) }
+            out[i] = est
+        }
+        return out
+    }
+
+    /// a skip isn't a listen: 30 seconds or more (or most of a very short song) counts
+    static func counts(_ seconds: Double, duration: Double) -> Bool {
+        seconds >= 30 || (duration > 0 && duration < 60 && seconds >= duration * 0.6)
+    }
+
     func addHistory(_ t: Track) {
         updateUser(sync: false) { u in
             u.history.removeAll { $0 == t.id }
@@ -290,10 +326,14 @@ final class LibraryStore: ObservableObject {
         var counts: [String: Int] = [:]
         var r = Replay()
         var seconds = 0.0
-        for p in allPlays where p.t >= from {
+        let ordered = playsInOrder
+        let listened = listenedSeconds(ordered)
+        for (i, p) in ordered.enumerated() where p.t >= from {
             guard let t = trackById[p.k] else { continue }
+            // minutes really listened, not the length of every song started
+            seconds += listened[i]
+            guard Self.counts(listened[i], duration: t.duration) else { continue }
             counts[p.k, default: 0] += 1
-            seconds += t.duration
             r.plays += 1
         }
         r.minutes = Int(seconds / 60)
@@ -316,7 +356,9 @@ final class LibraryStore: ObservableObject {
         return r
     }
 
-    func playCount(_ t: Track) -> Int { allPlays.reduce(0) { $0 + ($1.k == t.id ? 1 : 0) } }
+    func playCount(_ t: Track) -> Int {
+        allPlays.reduce(0) { $0 + ($1.k == t.id && Self.counts($1.s ?? 30, duration: t.duration) ? 1 : 0) }
+    }
     func lastPlayed(_ t: Track) -> Date? {
         allPlays.filter { $0.k == t.id }.map(\.t).max().map { Date(timeIntervalSince1970: $0) }
     }
@@ -399,7 +441,7 @@ final class LibraryStore: ObservableObject {
         let recent = now - 30 * 86400, oldest = now - 365 * 86400
         var counts: [String: Int] = [:]
         var lately = Set<String>()
-        for p in allPlays where p.t >= oldest {
+        for p in allPlays where p.t >= oldest && Self.counts(p.s ?? 30, duration: trackById[p.k]?.duration ?? 0) {
             if p.t >= recent { lately.insert(p.k) } else { counts[p.k, default: 0] += 1 }
         }
         return counts.filter { $0.value >= 3 && !lately.contains($0.key) }
@@ -413,7 +455,7 @@ final class LibraryStore: ObservableObject {
         let since = Date().timeIntervalSince1970 - 30 * 86400
         var counts: [String: Int] = [:]
         var lastPlay: [String: Double] = [:]
-        for p in allPlays where p.t >= since {
+        for p in allPlays where p.t >= since && Self.counts(p.s ?? 30, duration: trackById[p.k]?.duration ?? 0) {
             counts[p.k, default: 0] += 1
             lastPlay[p.k] = max(lastPlay[p.k] ?? 0, p.t)
         }

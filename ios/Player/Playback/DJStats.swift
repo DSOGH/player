@@ -30,8 +30,10 @@ enum DJStats {
     /// what's true right now about this song and its artist (most interesting first)
     static func facts(for t: Track, library: LibraryStore) -> [Fact] {
         let now = Date().timeIntervalSince1970
-        let plays = library.allPlays
+        let plays = library.playsInOrder
         guard plays.count >= 5 else { return [] }
+        // minutes really listened (skips and pauses don't count)
+        let listened = library.listenedSeconds(plays)
         let byId = library.trackById
         let who = artistName(t)
         let whoKey = LibraryStore.norm(who)
@@ -39,10 +41,10 @@ enum DJStats {
 
         func artistSeconds(days: Double) -> (Double, Int) {
             var s = 0.0, n = 0
-            for p in plays where p.t >= now - days * 86400 {
+            for (i, p) in plays.enumerated() where p.t >= now - days * 86400 {
                 guard let x = byId[p.k], LibraryStore.norm(artistName(x)) == whoKey else { continue }
-                s += x.duration
-                n += 1
+                s += listened[i]
+                if LibraryStore.counts(listened[i], duration: x.duration) { n += 1 }
             }
             return (s, n)
         }
@@ -59,7 +61,7 @@ enum DJStats {
         }
 
         // this song
-        let songPlays = plays.filter { $0.k == t.id }
+        let songPlays = plays.indices.filter { plays[$0].k == t.id && LibraryStore.counts(listened[$0], duration: t.duration) }.map { plays[$0] }
         let week = songPlays.filter { $0.t >= now - 7 * 86400 }.count
         if week >= 3 {
             out.append(Fact(line: "That's your \(ordinal(week + 1)) time on this one this week. You really love it.",
@@ -86,7 +88,7 @@ enum DJStats {
 
         // today
         let midnight = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
-        let today = plays.filter { $0.t >= midnight }.compactMap { byId[$0.k]?.duration }.reduce(0, +)
+        let today = plays.indices.filter { plays[$0].t >= midnight }.map { listened[$0] }.reduce(0, +)
         if today >= 90 * 60 {
             out.append(Fact(line: "You've been listening for \(hours(today)) today. Respect.",
                             note: "the listener has listened for \(hours(today)) today"))
@@ -95,8 +97,8 @@ enum DJStats {
         // a streak of days with this artist
         var days = Set<Int>()
         let cal = Calendar.current
-        for p in plays where p.t >= now - 14 * 86400 {
-            guard let x = byId[p.k], LibraryStore.norm(artistName(x)) == whoKey else { continue }
+        for (i, p) in plays.enumerated() where p.t >= now - 14 * 86400 {
+            guard let x = byId[p.k], LibraryStore.norm(artistName(x)) == whoKey, LibraryStore.counts(listened[i], duration: x.duration) else { continue }
             days.insert(cal.ordinality(of: .day, in: .era, for: Date(timeIntervalSince1970: p.t)) ?? 0)
         }
         if let todayN = cal.ordinality(of: .day, in: .era, for: Date()) {
