@@ -555,11 +555,7 @@ struct VoiceSettingsView: View {
                     } label: {
                         Label("Match the voice to a vibe", systemImage: "wand.and.stars")
                     }
-                    Button {
-                        withAnimation { dj.realDJ(settings) }
-                    } label: {
-                        Label("Sound like a real DJ", systemImage: "radio")
-                    }
+                    RealDJButton()
                     if let c = elevenCredits {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {

@@ -163,6 +163,14 @@ final class DJProfile: ObservableObject {
     }
 
     /// one tap: the settings that sound most like a real DJ
+    /// already on the real DJ sound?
+    func isRealDJ(_ settings: Settings) -> Bool {
+        let voiceOK = settings.voiceEngine != .elevenLabs
+            || (settings.elevenModel == .multilingual && !reactions
+                && abs(stability - 0.5) < 0.02 && abs(style - 0.2) < 0.02 && abs(speed - 0.98) < 0.02)
+        return voiceOK && vibe != .hype && vibe != .funny && length == .auto
+    }
+
     func realDJ(_ settings: Settings) {
         settings.elevenModel = .multilingual
         reactions = false

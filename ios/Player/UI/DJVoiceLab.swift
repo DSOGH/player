@@ -1,5 +1,52 @@
 import SwiftUI
 
+/// One tap to the most natural, radio-like DJ: shows when it's on, and plays a sample so you hear the difference
+struct RealDJButton: View {
+    @EnvironmentObject var settings: Settings
+    @EnvironmentObject var player: PlayerController
+    @EnvironmentObject var library: LibraryStore
+    @ObservedObject private var dj = DJProfile.shared
+    @ObservedObject private var status = VoiceStatus.shared
+
+    var body: some View {
+        let on = dj.isRealDJ(settings)
+        Button {
+            if !on {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { dj.realDJ(settings) }
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                AppModel.shared.showToast("Real DJ sound on. Here's how it sounds…")
+            }
+            sample()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: on ? "checkmark.seal.fill" : "radio")
+                    .foregroundStyle(on ? Theme.green : Theme.accent)
+                    .frame(width: 24)
+                    .contentTransition(.symbolEffect(.replace))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(on ? "Real DJ sound is on" : "Sound like a real DJ").foregroundStyle(.white)
+                    Text(on ? "Tap to hear a sample" : (settings.voiceEngine == .elevenLabs
+                        ? "Multilingual v2, calm and natural, no reactions"
+                        : "Natural radio-style lines"))
+                        .font(.caption).foregroundStyle(Theme.text2)
+                }
+                Spacer()
+                if status.busy { ProgressView() }
+            }
+        }
+        .disabled(status.busy)
+    }
+
+    private func sample() {
+        let next = player.nextTrack ?? library.tracks.randomElement() ?? player.current
+        if let next {
+            player.voice.testTransition(from: player.current, to: next)
+        } else {
+            player.voice.say("Okay, switching it up a little. Here's one you've had on a lot lately.", test: true)
+        }
+    }
+}
+
 /// Settings › DJ voice › Personality: who the DJ is and how it talks
 struct DJPersonalityPage: View {
     @ObservedObject private var dj = DJProfile.shared
@@ -192,13 +239,7 @@ struct DJTestPage: View {
                                 testButton("Say the song that’s on", "music.note", detail: "\(sample.title) · \(sample.artist)") {
                     player.voice.say("This is \(sample.title), by \(sample.artist).", test: true)
                 }
-                if settings.voiceEngine == .elevenLabs {
-                    Button {
-                        dj.realDJ(settings)
-                    } label: {
-                        Label("Use the real DJ sound", systemImage: "radio")
-                    }
-                }
+                RealDJButton()
             } header: {
                 Text("Hear it")
             } footer: {
