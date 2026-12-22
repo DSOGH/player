@@ -237,6 +237,7 @@ struct DJTestPage: View {
                     fiveInARow()
                 }
                                 testButton("Say the song that’s on", "music.note", detail: "\(sample.title) · \(sample.artist)") {
+                    VoiceText.remember(sample.title)
                     player.voice.say("This is \(sample.title), by \(sample.artist).", test: true)
                 }
                 RealDJButton()

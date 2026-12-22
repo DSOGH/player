@@ -128,6 +128,9 @@ final class DJVoice: NSObject {
         var done = false
         /// how long the line took to write and record
         var seconds: Double?
+        /// the mix it was written for, and whether it talks about it ("smooth blend on that one")
+        var plan: MixPlan?
+        var mentionsMix = false
         var task: Task<Void, Never>?
         init(trackId: String, fallback: String) {
             self.trackId = trackId
@@ -230,7 +233,15 @@ final class DJVoice: NSObject {
         let welcome = welcomeOnMix
         guard welcome || willTalk(after: count, mode: mode) else { return }
         welcomeOnMix = false
-        let p = prepared[t.id] ?? start(Context(prev: prev, track: t, plan: plan, analysis: analysis, intro: welcome), mode: mode)
+        var ready = prepared[t.id]
+        // written for a smooth blend, but the song was cut off (a skip) or mixed another way: don't describe a mix
+        // that didn't happen. A quick new line (no AI wait) instead.
+        if let old = ready, old.mentionsMix, old.plan != plan || !DJWriter.smooth(plan) {
+            old.task?.cancel()
+            ready = nil
+        }
+        let fresh = ready == nil && prepared[t.id] != nil
+        let p = ready ?? start(Context(prev: prev, track: t, plan: plan, analysis: analysis, intro: welcome), mode: mode, fast: fresh)
         speak(p, waitUpTo: welcome ? 7 : (settings.voiceEngine == .system ? 3 : 5))
         // old ones are no use any more
         prepared = prepared.filter { $0.key == t.id }
@@ -285,7 +296,7 @@ final class DJVoice: NSObject {
     }
 
     @discardableResult
-    private func start(_ c: Context, mode: VoiceMode) -> Prepared {
+    private func start(_ c: Context, mode: VoiceMode, fast: Bool = false) -> Prepared {
         let dj = DJProfile.shared
         let length: DJLength = dj.length == .auto ? (mode == .short ? .quick : .normal) : dj.length
         let name = dj.name(listener: listenerName)
@@ -302,9 +313,13 @@ final class DJVoice: NSObject {
         }
         let p = Prepared(trackId: c.track.id, fallback: DJWriter.template(c, length: length, listener: name, hype: hype, stat: fact?.line))
         let statNote = fact?.note
+        p.plan = c.plan
+        p.mentionsMix = dj.mixTalk && DJWriter.smooth(c.plan)
+        VoiceText.remember(c.track.title)
+        if let prev = c.prev { VoiceText.remember(prev.title) }
         prepared[c.track.id] = p
         let engine = settings.voiceEngine
-        let wantsAI = settings.aiWriter && Keychain.get("openrouter") != nil
+        let wantsAI = !fast && settings.aiWriter && Keychain.get("openrouter") != nil
         let recentLines = recent
         let model = settings.writerModel
         let tags = engine == .elevenLabs && settings.elevenModel == .v3 && dj.reactions
@@ -498,7 +513,7 @@ enum DJWriter {
         if !t.genre.isEmpty { s += ". Genre: \(t.genre)" }
         s += "."
         if let p = c.prev { s += " The song before it: \"\(p.title)\" by \(p.artist)." }
-        if dj.mixTalk, let plan = c.plan {
+        if dj.mixTalk, smooth(c.plan), let plan = c.plan {
             s += " The mix between them: \(plan.title)."
             if let a = plan.bpmA, let b = plan.bpmB {
                 if b > a * 1.06 { s += " The tempo goes up." } else if b < a * 0.94 { s += " The tempo comes down." }
@@ -509,6 +524,12 @@ enum DJWriter {
     }
 
     typealias Context = DJVoice.Context
+
+    /// a mix worth mentioning: a real blend, not a quick fade after a skip or a hard cut
+    static func smooth(_ plan: MixPlan?) -> Bool {
+        guard let plan else { return false }
+        return plan.style != .cut && plan.style != .brake && plan.overlap >= 3
+    }
 
     private static func lengthRule(_ l: DJLength) -> (String, Int) {
         switch l {
@@ -562,6 +583,7 @@ enum DJWriter {
         by SZA." / "Still riding that wave. Let's keep it going with some Travis Scott."
         \(dj.facts ? "You may add one small true detail (the era, the album, the vibe) only if you're certain it's accurate; never make up facts, chart positions or quotes." : "Don't add facts about the song or the artist.")
         No emojis, hashtags, stage directions, sound effects, quotation marks or parentheses.
+        Never describe the transition (smooth, blend, mix, slid in) unless a mix is described below.
         """
         if tags {
             system += "\nThe voice can act out reactions: you may add one (at most two) audio tags in square brackets right before the words they affect, where a real person would react, chosen from [excited], [laughs], [chuckles], [sighs], [whispers], [happy], [curious]. Don't overdo it."
@@ -691,7 +713,7 @@ enum DJWriter {
         if !name.isEmpty, dj.useName { extras.append(pick(DJLines.callout, "callout")) }
         if dj.facts, !t.album.isEmpty, t.album != t.title { extras.append(pick(DJLines.album, "album")) }
         if dj.facts, t.year > 0, t.year < Calendar.current.component(.year, from: Date()) - 8 { extras.append(pick(DJLines.throwback, "throwback")) }
-        if dj.mixTalk, let plan = c.plan {
+        if dj.mixTalk, smooth(c.plan), let plan = c.plan {
             if let fit = plan.keyFit, fit >= 0.99 { extras.append(Fresh.pick(DJLines.mixKey, "key")) }
             else if let x = plan.bpmA, let y = plan.bpmB, y > x * 1.06 { extras.append(Fresh.pick(DJLines.mixUp, "up")) }
             else if let x = plan.bpmA, let y = plan.bpmB, y < x * 0.94 { extras.append(Fresh.pick(DJLines.mixDown, "down")) }
@@ -888,8 +910,8 @@ enum VoiceMaker {
             var inTag = false
             for i in chars.indices.reversed() {
                 let c = chars[i]
-                if c == "]" { inTag = true; continue }
-                if c == "[" { inTag = false; continue }
+                if c == "]" || c == ">" { inTag = true; continue }
+                if c == "[" || c == "<" { inTag = false; continue }
                 if !inTag, c.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) { end = ends[i]; break }
             }
         }
@@ -913,7 +935,10 @@ enum VoiceMaker {
             }
             // [reactions] are only for v3: any other model would read them out
             let said = model == .v3 ? text : VoiceText.finish(VoiceText.display(text))
-            var body: [String: Any] = ["text": said, "model_id": model.rawValue, "voice_settings": vs]
+            // a short pause after the last sentence tells the voice the line is over, so it comes down at the end
+            // like a person does instead of staying up (v3 doesn't take pause marks)
+            let spoken = model == .v3 ? said : said + " <break time=\"0.5s\" />"
+            var body: [String: Any] = ["text": spoken, "model_id": model.rawValue, "voice_settings": vs]
             // keeps the accent English on the models that can be told (short lines can drift otherwise)
             if model == .flash || model == .turbo { body["language_code"] = "en" }
             let timeout: TimeInterval = model == .v3 ? 25 : 15

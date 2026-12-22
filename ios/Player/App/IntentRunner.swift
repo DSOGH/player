@@ -312,6 +312,8 @@ enum URLActions {
         guard Settings.shared.announceRequests else { return }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_200_000_000)
+            if let t = AppModel.shared.player.current { VoiceText.remember(t.title) }
+            for t in AppModel.shared.player.upNext.prefix(3) { VoiceText.remember(t.title) }
             AppModel.shared.player.voice.say(text)
         }
     }
@@ -417,6 +419,7 @@ enum URLActions {
             // said out loud even with announcements off: that's the point of asking
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
+                VoiceText.remember(t.title)
                 app.player.voice.say("This is \(t.title), by \(t.artist).")
             }
         default: said = await IntentRunner.startDJ()

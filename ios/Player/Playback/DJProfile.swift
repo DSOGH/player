@@ -213,8 +213,46 @@ enum VoiceText {
     /// what the voice is given
     static func forVoice(_ line: String, keepTags: Bool, fixNames: Bool = true) -> String {
         var s = keepTags ? line : line.replacingOccurrences(of: tagPattern, with: "", options: .regularExpression)
+        s = softenTitles(s)
         if fixNames { s = Pronounce.spoken(s) }
         return finish(s)
+    }
+
+    // MARK: song titles said like normal words
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var titles: [String] = []
+
+    /// a song title the DJ is about to say ("Out Your Way")
+    static func remember(_ title: String) {
+        let t = title.trimmingCharacters(in: .whitespaces)
+        guard t.split(separator: " ").count >= 2 else { return }
+        lock.lock(); defer { lock.unlock() }
+        titles.removeAll { $0 == t }
+        titles.append(t)
+        if titles.count > 30 { titles.removeFirst(titles.count - 30) }
+    }
+
+    /// "Here's Migos with Out Your Way" → "…with Out your way": a Title In Capitals gets read as one big name with
+    /// every word stressed, and at the end of a line the voice stays up. In normal sentence case it says it the way a
+    /// person does, and comes down at the end. (Only the text sent to the voice; the screen shows the real title.)
+    static func softenTitles(_ text: String) -> String {
+        lock.lock(); let list = titles.sorted { $0.count > $1.count }; lock.unlock()
+        var s = text
+        for title in list {
+            let words = title.split(separator: " ").map(String.init)
+            // only Title Case ones: leave ALL CAPS, lowercase and stylized ones to the name fixes
+            guard words.filter({ $0.first?.isUppercase == true }).count >= 2, title != title.uppercased() else { continue }
+            let softened = words.enumerated().map { i, w -> String in
+                if i == 0 || w == "I" || w.hasPrefix("I'") { return w }
+                // keep names and stylized words (McCartney, DJ, iPhone): only plain capitalized words go lower
+                let rest = w.dropFirst()
+                return rest == rest.lowercased() ? w.lowercased() : w
+            }.joined(separator: " ")
+            guard softened != title, let re = try? NSRegularExpression(pattern: NSRegularExpression.escapedPattern(for: title)) else { continue }
+            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: NSRegularExpression.escapedTemplate(for: softened))
+        }
+        return s
     }
 
     private static func tidy(_ s: String) -> String {
