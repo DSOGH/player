@@ -554,6 +554,7 @@ struct ClipEditor: View {
 
 /// Finds a song in your library: recent and liked first, or search
 struct SongPickerSheet: View {
+    var title = "Tag a song"
     let pick: (Track) -> Void
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var library: LibraryStore
@@ -581,7 +582,7 @@ struct SongPickerSheet: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Theme.bg)
-            .navigationTitle("Tag a song")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Songs in your library")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }

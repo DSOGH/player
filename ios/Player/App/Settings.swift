@@ -183,6 +183,8 @@ final class Settings: ObservableObject {
     @Published var crossfadeSeconds: Double { didSet { d.set(crossfadeSeconds, forKey: "crossfadeSeconds"); changed() } }
     @Published var beatMatch: Bool { didSet { d.set(beatMatch, forKey: "beatMatch"); changed() } }
     @Published var maxTempoChange: Double { didSet { d.set(maxTempoChange, forKey: "maxTempoChange"); changed() } }
+    /// play the transitions you made for particular pairs of songs
+    @Published var customTransitions: Bool { didSet { d.set(customTransitions, forKey: "customTransitions"); changed() } }
     @Published var skipSilence: Bool { didSet { d.set(skipSilence, forKey: "skipSilence"); changed() } }
     @Published var gaplessAlbums: Bool { didSet { d.set(gaplessAlbums, forKey: "gaplessAlbums"); changed() } }
     @Published var voice: VoiceMode { didSet { d.set(voice.rawValue, forKey: "voice") } }
@@ -265,7 +267,7 @@ final class Settings: ObservableObject {
     private init() {
         d.register(defaults: [
             "transition": "dj", "djStyle": "auto", "crossfadeSeconds": 6.0, "beatMatch": true,
-            "maxTempoChange": 6.0, "skipSilence": true, "gaplessAlbums": true, "voice": "off",
+            "maxTempoChange": 6.0, "customTransitions": true, "skipSilence": true, "gaplessAlbums": true, "voice": "off",
             "voiceDuck": 0.3, "leveling": true, "eqOn": false, "autoplay": true, "reportPlays": true,
             "cacheLimitGB": 2.0, "songCleanup": "everyTwo", "cleanOnClose": true, "ntfyAlerts": false, "beatPulse": true, "keyLock": false, "splitLayout": true, "splitSwap": false,
             "splitGap": 0.0, "carModeAuto": true, "shareNowPlaying": false, "rememberSearches": true, "widgetLook": "artwork", "widgetButtons": true, "widgetNext": true, "widgetInPlace": false, "returnAfterLinks": true, "announceRequests": true, "widgetQuick": ["dj", "liked", "playlist:", "shuffle"], "friendRelay": "https://ntfy.sh",
@@ -282,6 +284,7 @@ final class Settings: ObservableObject {
         crossfadeSeconds = d.double(forKey: "crossfadeSeconds")
         beatMatch = d.bool(forKey: "beatMatch")
         maxTempoChange = d.double(forKey: "maxTempoChange")
+        customTransitions = d.bool(forKey: "customTransitions")
         skipSilence = d.bool(forKey: "skipSilence")
         gaplessAlbums = d.bool(forKey: "gaplessAlbums")
         voice = VoiceMode(rawValue: d.string(forKey: "voice") ?? "") ?? .off

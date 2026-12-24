@@ -3,8 +3,10 @@ import Foundation
 /// One transition, fully decided: when it starts (in the playing song's time), how long it is,
 /// where the next song comes in and at what tempo, and which move it is.
 struct MixPlan: Equatable {
-    enum Style: String {
+    enum Style: String, Codable {
         case gapless, crossfade, blend, filter, fadeUnder, echo, cut, washout, brake
+        /// your own curves (a custom transition)
+        case custom
     }
 
     var style: Style
@@ -32,13 +34,19 @@ struct MixPlan: Equatable {
     var enterKind = "intro"
     var score: Double = 0
     var steps: [String] = []
+    /// one you made for these two songs (Settings › DJ › Custom transitions)
+    var userMade = false
+    /// beats locked together during the move (a custom transition with the tempo matched)
+    var locked = false
+    /// the curves of a `.custom` move
+    var curves: MixCurves?
 
     var mixEnd: Double { mixStart + overlap }
 
     /// when the player shows the next song as "now playing"
     var handoverAt: Double {
         switch style {
-        case .blend, .crossfade, .filter, .fadeUnder: return overlap * 0.5
+        case .blend, .crossfade, .filter, .fadeUnder, .custom: return overlap * 0.5
         default: return bEntryOffset + 0.01
         }
     }
@@ -46,7 +54,7 @@ struct MixPlan: Equatable {
     /// when the transition is completely finished
     var totalLength: Double { max(overlap + tail, overlap + rateReturn, bEntryOffset) + 0.05 }
 
-    var beatMatched: Bool { style == .blend }
+    var beatMatched: Bool { style == .blend || locked }
 
     var tempoText: String? {
         guard abs(rate - 1) > 0.004 else { return nil }
@@ -70,6 +78,7 @@ struct MixPlan: Equatable {
         case .cut: return "scissors"
         case .washout: return "tornado"
         case .brake: return "record.circle"
+        case .custom: return "slider.horizontal.3"
         }
     }
 }
@@ -495,6 +504,7 @@ enum MixPlanner {
         case .brake: s = "Vinyl brake"
         case .crossfade: s = "Crossfade"
         case .gapless: s = "Gapless"
+        case .custom: s = "Custom curves"
         }
         if p.enterKind == "drop", p.style != .gapless, p.style != .crossfade { s += " → drop" }
         return s
@@ -532,6 +542,8 @@ enum MixPlanner {
             return ["Fade \(A) out", "Fade \(B) in at the same time"]
         case .gapless:
             return ["Start \(B) the moment \(A) ends"]
+        case .custom:
+            return customSteps(p, a: a, b: b)
         }
     }
 }
@@ -549,6 +561,7 @@ enum MixPerformer {
     static func smooth(_ x: Float) -> Float { x * x * (3 - 2 * x) }
 
     static func knobs(_ p: MixPlan, t: Double) -> (a: Knobs, b: Knobs) {
+        if p.style == .custom { return customKnobs(p, t: t) }
         var A = Knobs(), B = Knobs()
         let D = max(0.03, p.overlap)
         let beat = p.beat
@@ -612,6 +625,8 @@ enum MixPerformer {
             A.fader = fadeOut(seg(t, D * 0.5, D * 0.5))
         case .cut:
             A.fader = fadeOut(seg(t, 0, D))
+        case .custom:
+            break
         }
         // whatever the move, the old song is silent before a loud hit at its very end
         if let cut = p.aCut {
@@ -685,7 +700,7 @@ final class Automator {
         var (ka, kb) = MixPerformer.knobs(p, t: t)
         if !m.aStopped { m.a.apply(ka) }
         // beat lock: nudge the next song's tempo so its beats stay on the playing song's beats
-        if p.style == .blend, t > p.bEntryOffset + 0.5, t < p.overlap - 0.05, m.b.isPlaying {
+        if p.beatMatched, t > p.bEntryOffset + 0.5, t < p.overlap - 0.05, m.b.isPlaying {
             let now = HostClock.now
             // positions are only known to a render buffer or so, so the error is averaged over a couple
             // of seconds and only a real drift is corrected, slowly (a wobbling tempo sounds awful)

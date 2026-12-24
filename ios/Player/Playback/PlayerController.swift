@@ -469,6 +469,12 @@ final class PlayerController: ObservableObject {
                             mixCount: mixCount, recent: recentStyles)
         plans = MixPlanner.plans(a: cur, aAn: deck.analysis, durA: deck.duration, b: next, bAn: other.analysis,
                                  durB: other.duration, floor: deck.position + 2.5, o: o)
+        // a transition you made for these two songs goes first (the DJ's own ideas stay as alternatives)
+        if settings.customTransitions, let c = CustomMixes.shared.get(cur.id, next.id),
+           let mine = MixPlanner.custom(c, a: cur, aAn: deck.analysis, durA: deck.duration, b: next, bAn: other.analysis,
+                                        durB: other.duration, floor: deck.position + 2.5) {
+            plans.insert(mine, at: 0)
+        }
         planIndex = 0
         // the DJ writes and records what to say over the next song while this one plays
         voice.prepare(from: cur, to: next, plan: plan, analysis: other.analysis, mode: settings.voice)
@@ -663,7 +669,7 @@ final class PlayerController: ObservableObject {
         let hostStart = hostAt + (p.mixStart - posAt)
         b.stop()
         b.apply(MixPerformer.knobs(p, t: -0.001).b)
-        if p.style == .echo || p.style == .washout { a.delay.delayTime = p.echoTime }
+        if p.style == .echo || p.style == .washout || p.style == .custom { a.delay.delayTime = p.echoTime }
         b.schedule(from: p.bStart)
         b.play(at: hostStart + p.bEntryOffset)
         let m = ActiveMix(plan: p, a: a, b: b, hostStart: hostStart)

@@ -8,6 +8,8 @@ struct DJBoothView: View {
     @EnvironmentObject var clock: PlaybackClock
     @EnvironmentObject var settings: Settings
     @Environment(\.dismiss) private var dismiss
+    @State private var editing: CustomTransitionsPage.Pair?
+    @State private var editPlan: MixPlan?
 
     var body: some View {
         NavigationStack {
@@ -67,6 +69,9 @@ struct DJBoothView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+            .sheet(item: $editing) { p in
+                TransitionEditor(a: p.a, b: p.b, startPlan: editPlan)
             }
         }
     }
@@ -150,6 +155,18 @@ struct DJBoothView: View {
                 .font(.subheadline.weight(.semibold))
                 if player.plans.count > 1 {
                     Text("Idea \(player.planIndex + 1) of \(player.plans.count)").font(.caption2).foregroundStyle(Theme.text3)
+                }
+                if let cur = player.current, let next = player.nextTrack {
+                    Button {
+                        editPlan = p
+                        editing = CustomTransitionsPage.Pair(a: cur, b: next)
+                    } label: {
+                        Label(p.userMade ? "Edit your transition" : "Make this transition my own", systemImage: "slider.horizontal.3")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .background(Theme.card2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(PressableStyle())
                 }
             } else if player.nextTrack != nil {
                 HStack { ProgressView(); Text("Listening to the next song…").foregroundStyle(Theme.text2) }

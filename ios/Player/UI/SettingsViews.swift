@@ -276,6 +276,17 @@ struct DJSettingsPage: View {
             }
             .listRowBackground(Theme.card)
             Section {
+                Toggle("Custom transitions", isOn: $settings.customTransitions)
+                NavigationLink { CustomTransitionsPage() } label: {
+                    LabeledContent("My transitions", value: "\(CustomMixes.shared.all.count)")
+                }
+            } header: {
+                Text("Custom transitions")
+            } footer: {
+                Text("Make your own transition from one song into another: where they meet, how long, the move, or your own curves for volume, bass, highs, filter and echo. The DJ plays it whenever those two songs come up back to back.")
+            }
+            .listRowBackground(Theme.card)
+            Section {
                 VStack(alignment: .leading) {
                     Text("Mix now lets the song play \(Int(settings.mixNowLead)) more seconds")
                     Slider(value: $settings.mixNowLead, in: 2...16, step: 1)
